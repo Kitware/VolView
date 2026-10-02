@@ -5,6 +5,7 @@ import { ViewTypes } from '@kitware/vtk.js/Widgets/Core/WidgetManager/Constants'
 import vtkResliceCursorWidget, {
   vtkResliceCursorWidgetState,
 } from '@kitware/vtk.js/Widgets/Widgets3D/ResliceCursorWidget';
+import type vtkImageData from '@kitware/vtk.js/Common/DataModel/ImageData';
 import type { Vector3 } from '@kitware/vtk.js/types';
 import { defineStore } from 'pinia';
 import { toRaw, watchEffect } from 'vue';
@@ -47,6 +48,15 @@ function resetReslicePlanes(
   resliceCursorState.setPlanes(planes);
 }
 
+// Every viewer shares one widget, so only a new image may reset it.
+function setCursorImage(
+  resliceCursor: vtkResliceCursorWidget,
+  image: vtkImageData
+) {
+  if (resliceCursor.getWidgetState().getImage() !== image)
+    resliceCursor.setImage(image);
+}
+
 function useResliceInit(
   resliceCursor: vtkResliceCursorWidget,
   resliceCursorState: vtkResliceCursorWidgetState
@@ -56,7 +66,7 @@ function useResliceInit(
   watchEffect(() => {
     const image = currentImageData.value;
     if (!image) return;
-    resliceCursor.setImage(image);
+    setCursorImage(resliceCursor, image);
     // Reset to default plane values before transforming based on current image-data.
     resetReslicePlanes(resliceCursorState, currentImageMetadata.value);
   });
@@ -75,6 +85,7 @@ const useResliceCursorStore = defineStore('resliceCursor', () => {
   return {
     resliceCursor,
     resliceCursorState: widgetState,
+    setImage: (image: vtkImageData) => setCursorImage(resliceCursor, image),
     resetReslicePlanes: (imageMetadata: ImageMetadata) => {
       resetReslicePlanes(widgetState, imageMetadata);
     },
