@@ -137,9 +137,7 @@ const { resliceCursor, resliceCursorState } = resliceStore;
 const widgetViewType = computed(() => mapAxisToViewType(viewAxis.value));
 
 watchEffect(() => {
-  if (currentImageData.value) {
-    resliceCursor.setImage(currentImageData.value);
-  }
+  if (currentImageData.value) resliceStore.setImage(currentImageData.value);
 });
 
 // setup plane origin/normal

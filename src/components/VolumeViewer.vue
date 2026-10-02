@@ -59,7 +59,11 @@
         </template>
         <template #bottom-right>
           <div class="annotation-cell" @click.stop>
-            <ViewTypeSwitcher :view-id="viewId" :image-id="currentImageID" />
+            <ViewTypeSwitcher
+              v-if="currentImageID"
+              :view-id="viewId"
+              :image-id="currentImageID"
+            />
           </div>
         </template>
       </view-overlay-grid>
