@@ -242,12 +242,7 @@ test.describe('Public OCT exports', () => {
     oct,
   }) => {
     await openNativeDicom(volview, oct);
-    if (
-      ((await page.locator('#left-nav').getAttribute('class')) ?? '').includes(
-        'v-navigation-drawer--active'
-      )
-    )
-      await page.locator('header .mdi-menu').click();
+    await volview.hideModulePanel();
     const source = volview.views2D.first();
     const sourceCanvas = source.locator('canvas').first();
     const windowTool = page.locator(
