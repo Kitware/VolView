@@ -1,10 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { expect, type Page } from '@playwright/test';
-import {
-  createVolViewPage,
-  waitForTransitions,
-} from '../pageobjects/volview.page';
+import { createVolViewPage } from '../pageobjects/volview.page';
 import type { Scratch } from '../scratch';
 import {
   CANVAS,
@@ -133,13 +130,7 @@ export const createOctInteractionUtils = (page: Page, scratch: Scratch) => {
   };
 
   const expectStackedMaskWithoutSidebar = async () => {
-    if (
-      ((await page.locator('#left-nav').getAttribute('class')) ?? '').includes(
-        'v-navigation-drawer--active'
-      )
-    )
-      await page.locator('header i.mdi-menu').click();
-    await waitForTransitions(canvas);
+    await volview.hideModulePanel();
     await oct.expectStackedSourceMask();
   };
 

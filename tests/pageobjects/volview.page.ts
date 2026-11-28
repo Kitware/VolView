@@ -126,7 +126,22 @@ export const createVolViewPage = (page: Page, scratch: Scratch) => {
     '.v-dialog.v-overlay--active .closeable-dialog'
   );
 
+  const leftNav = page.locator('#left-nav');
+
   const open = (url = '/') => page.goto(url);
+
+  const hideModulePanel = async () => {
+    if (
+      ((await leftNav.getAttribute('class')) ?? '').includes(
+        'v-navigation-drawer--active'
+      )
+    )
+      await page.locator('header i.mdi-menu').click();
+    await expect(leftNav).not.toHaveClass(/v-navigation-drawer--active/);
+    // Views widen at once but canvases keep their old aspect ratio until a
+    // rendered frame delivers the resize, which the drawer slide guarantees.
+    await waitForTransitions(leftNav);
+  };
 
   const waitForViews = (expectation = expect) =>
     expectation
@@ -404,6 +419,7 @@ export const createVolViewPage = (page: Page, scratch: Scratch) => {
 
   return {
     open,
+    hideModulePanel,
     samplesList,
     prostateSample,
     downloadProstateSample: () => prostateSample.click(),
