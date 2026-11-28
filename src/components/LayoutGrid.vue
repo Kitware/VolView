@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, shallowRef, useTemplateRef, watch } from 'vue';
-import { onKeyStroke } from '@vueuse/core';
+import { computed, provide, shallowRef, useTemplateRef, watch } from 'vue';
+import { onKeyStroke, useEventListener } from '@vueuse/core';
 import type { Layout } from '@/src/types/layout';
 import { useViewStore } from '@/src/store/views';
 import { useToolStore } from '@/src/store/tools';
@@ -11,10 +11,14 @@ import {
   getLayoutDividers,
   getLayoutPanes,
   moveLayoutDividers,
+  moveLayoutView,
+  pickDropZone,
   resetLayoutDividers,
   type Bounds,
+  type DropZone,
   type LayoutDivider,
 } from '@/src/utils/layoutEditing';
+import { ViewMoveKey } from '@/src/composables/useViewMove';
 import LayoutGridItem from '@/src/components/LayoutGridItem.vue';
 
 const props = defineProps<{ layout: Layout }>();
@@ -81,7 +85,8 @@ const pointerAlong = (divider: LayoutDivider, event: PointerEvent) =>
   divider.direction === 'row' ? event.clientX : event.clientY;
 
 function startDrag(divider: LayoutDivider, event: PointerEvent) {
-  if (drag.value || !container.value || event.button !== 0) return;
+  if (move.value || drag.value || !container.value || event.button !== 0)
+    return;
   event.preventDefault();
   const handle = event.currentTarget as HTMLElement;
   handle.setPointerCapture(event.pointerId);
@@ -120,7 +125,101 @@ function endDrag(event: PointerEvent, commit: boolean) {
   drag.value = undefined;
 }
 
+type MoveTarget = { viewId: string; zone: DropZone };
+type Move = Capture & {
+  viewId: string;
+  container: DOMRect;
+  target?: MoveTarget;
+};
+const move = shallowRef<Move>();
+
+const sameTarget = (a?: MoveTarget, b?: MoveTarget) =>
+  a?.viewId === b?.viewId && a?.zone === b?.zone;
+const movingViewId = computed(() => move.value?.viewId);
+const panes = computed(() => getLayoutPanes(props.layout));
+
+// The moved view's pane in the layout the drop would commit.
+const movePreview = computed(() => {
+  const current = move.value;
+  if (!current?.target) return undefined;
+  const { viewId, zone } = current.target;
+  const landed = getLayoutPanes(
+    moveLayoutView(props.layout, current.viewId, viewId, zone)
+  ).find((pane) => pane.viewId === current.viewId);
+  return landed && percentStyle(landed);
+});
+
+function dropTarget({ viewId, container: rect }: Move, event: PointerEvent) {
+  const { left, top, width, height } = rect;
+  const point = {
+    x: ((event.clientX - left) / width) * 100,
+    y: ((event.clientY - top) / height) * 100,
+  };
+  const pane = panes.value.find(
+    (bounds) =>
+      point.x >= bounds.left &&
+      point.x < bounds.left + bounds.width &&
+      point.y >= bounds.top &&
+      point.y < bounds.top + bounds.height
+  );
+  if (!pane || pane.viewId === viewId) return undefined;
+  return {
+    viewId: pane.viewId,
+    zone: pickDropZone(pane, point, { width, height }),
+  };
+}
+
+function endMove() {
+  const current = move.value;
+  if (!current) return;
+  move.value = undefined;
+  releaseCapture(current);
+}
+
+function onMovePointer(event: PointerEvent) {
+  const current = move.value;
+  if (!current || event.pointerId !== current.pointerId) return;
+  if (event.type === 'pointermove') {
+    const target = dropTarget(current, event);
+    if (!sameTarget(target, current.target))
+      move.value = { ...current, target };
+    return;
+  }
+  if (event.type === 'pointerup' && current.target)
+    viewStore.moveView(
+      current.viewId,
+      current.target.viewId,
+      current.target.zone
+    );
+  endMove();
+}
+
+useEventListener(
+  () => move.value?.handle,
+  ['pointermove', 'pointerup', 'pointercancel', 'lostpointercapture'],
+  onMovePointer
+);
+// A handle removed mid-move loses its capture at the document.
+useEventListener(document, 'lostpointercapture', onMovePointer);
+
+function startMove(viewId: string, event: PointerEvent) {
+  if (move.value || drag.value || !container.value || event.button !== 0)
+    return;
+  event.preventDefault();
+  const handle = event.currentTarget as HTMLElement;
+  handle.setPointerCapture(event.pointerId);
+  move.value = {
+    viewId,
+    pointerId: event.pointerId,
+    handle,
+    container: container.value.getBoundingClientRect(),
+  };
+}
+
+provide(ViewMoveKey, { movingViewId, start: startMove });
+
 onKeyStroke('Escape', () => {
+  endMove();
   const current = drag.value;
   if (!current) return;
   drag.value = undefined;
@@ -158,6 +257,7 @@ function maximize(id: string) {
       v-for="item in items"
       :key="item.viewId"
       class="layout-item"
+      :class="{ 'layout-item--moving': movingViewId === item.viewId }"
       :style="item.style"
       :view-id="item.viewId"
       @pointerdown.capture="viewStore.setActiveView(item.viewId)"
@@ -182,6 +282,7 @@ function maximize(id: string) {
       @lostpointercapture="endDrag($event, false)"
       @dblclick.stop="resetSizes(handle.divider)"
     />
+    <div v-if="movePreview" class="layout-drop-preview" :style="movePreview" />
   </div>
 </template>
 
@@ -197,6 +298,17 @@ function maximize(id: string) {
   display: flex;
   min-width: 0;
   min-height: 0;
+}
+.layout-item--moving {
+  opacity: 0.5;
+}
+.layout-drop-preview {
+  position: absolute;
+  z-index: 30;
+  pointer-events: none;
+  box-sizing: border-box;
+  border: 2px solid rgb(var(--v-theme-primary));
+  background-color: rgba(var(--v-theme-primary), 0.25);
 }
 .layout-divider {
   position: absolute;
