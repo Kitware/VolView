@@ -18,7 +18,8 @@ const formattedProbeItems = computed(() => {
 
   const { pos, index, spacing } = probeData.value;
   // Enough decimals to tell neighboring voxels apart along the finest axis.
-  const decimals = Math.max(0, Math.ceil(-Math.log10(Math.min(...spacing))));
+  const finest = Math.min(...spacing.map(Math.abs));
+  const decimals = Math.max(0, Math.ceil(-Math.log10(finest)));
   const positionItem = {
     label: 'Position',
     value: Array.from(pos)

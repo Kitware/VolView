@@ -137,4 +137,18 @@ describe('ScalarProbe segment samples', () => {
       ['Voxel', '1, 0, 0'],
     ]);
   });
+
+  it('sizes the position precision by spacing magnitude when an axis is flipped', async () => {
+    await seatImage('flipped', {
+      name: 'Flipped',
+      dimensions: [3, 1, 1],
+      spacing: [-0.4, 0.5, 2],
+    });
+    const probe = mountProbe('flipped');
+    await probe.move();
+    expect(probe.displayedSamples().slice(-2)).toEqual([
+      ['Position', '-0.4, 0.0, 0.0'],
+      ['Voxel', '1, 0, 0'],
+    ]);
+  });
 });
