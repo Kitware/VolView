@@ -92,11 +92,7 @@ function toggleMaximized() {
           />
         </ReasonedAction>
         <v-divider />
-        <ReasonedAction
-          :reason="singleViewReason"
-          block
-          v-slot="{ disabled }"
-        >
+        <ReasonedAction :reason="singleViewReason" block v-slot="{ disabled }">
           <v-list-item
             :prepend-icon="
               isMaximized ? 'mdi-fullscreen-exit' : 'mdi-fullscreen'
