@@ -15,6 +15,14 @@ import {
 import type { Manifest } from '@/src/io/state-file/schema';
 import { Tags } from '@/src/dicom/core/metadata/dicomTags';
 import { FILE_EXT_TO_MIME } from '@/src/io/mimeTypes';
+import type { ByteSource } from '@/src/dicom/core/source/byteSource';
+import { importDicomInstanceSources } from '@/src/io/import/importDataSources';
+import { useDICOMStore } from '@/src/store/datasets-dicom';
+import { untilLoaded } from '@/src/composables/untilLoaded';
+import {
+  imageFactory,
+  sliceFor,
+} from '@/src/store/__tests__/dicomImportFixtures';
 
 /** Saves the dataset store into a fresh manifest and zip. */
 const save = async () => {
@@ -92,21 +100,6 @@ describe('dataset provenance dedup on re-import', () => {
       fileType: FILE_EXT_TO_MIME.dcm,
     }));
 
-  it('retains the original local file when a duplicate SOP supplies other pixels', async () => {
-    const store = useDatasetStore();
-    const original = localDicomBatch(['sop-1']);
-    const duplicate = dicomCollection(['sop-1'], () => ({
-      type: 'file',
-      file: new File(['different pixels'], 'sop-1.dcm'),
-      fileType: FILE_EXT_TO_MIME.dcm,
-    }));
-    store.addDataSources([{ dataID: 'series-1', dataSource: original }]);
-    store.addDataSources([{ dataID: 'series-1', dataSource: duplicate }]);
-    const { zip, manifest } = await save();
-    const [filePath] = Object.values(manifest.datasetFilePath!);
-    expect(await zip.file(filePath)!.async('string')).toBe('sop-1');
-  });
-
   // A re-import reports every member the volume now holds, so the later
   // collection is the complete one.
   it('saves the membership the latest import reports for a dataset', async () => {
@@ -178,6 +171,85 @@ describe('dataset provenance dedup on re-import', () => {
     ]);
 
     expect(isRemoteDataSource(store.getDataSource('series-1'))).toBe(true);
+  });
+});
+
+describe('saved provenance of a re-imported DICOM series', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  const unreadable: ByteSource = {
+    read: () =>
+      new ReadableStream({
+        start: (controller) => controller.error(new Error('unreadable')),
+      }),
+  };
+
+  /** A slice dropped as a local file whose saved bytes are `content`. */
+  const localSlice = (
+    sop: string,
+    z: number,
+    content: string,
+    source?: ByteSource
+  ) => ({
+    type: 'dicom' as const,
+    instance: sliceFor({ sop, z, source }),
+    parent: {
+      type: 'file' as const,
+      file: new File([content], `${sop}.dcm`),
+      fileType: FILE_EXT_TO_MIME.dcm,
+    },
+  });
+
+  const importer = () => {
+    const { createImage } = imageFactory();
+    return (sources: ReturnType<typeof localSlice>[]) =>
+      importDicomInstanceSources(sources, (instances, hooks) =>
+        useDICOMStore().importInstances(instances, { createImage, ...hooks })
+      );
+  };
+
+  const savedContents = async () => {
+    const { zip, manifest } = await save();
+    return Promise.all(
+      Object.values(manifest.datasetFilePath!).map((path) =>
+        zip.file(path)!.async('string')
+      )
+    );
+  };
+
+  it('saves the copy a slice that failed to load was read from', async () => {
+    const load = importer();
+    const [{ dataID }] = load([
+      localSlice('a', 0, 'a original'),
+      localSlice('b', 1, 'b unreadable', unreadable),
+    ]).loadables;
+    await untilLoaded(dataID);
+
+    load([localSlice('a', 0, 'a copy'), localSlice('b', 1, 'b copy')]);
+    await untilLoaded(dataID);
+
+    const saved = await savedContents();
+    expect(saved).toContain('b copy');
+    expect(saved).not.toContain('b unreadable');
+  });
+
+  it('saves the files a loaded volume was read from, not a later copy', async () => {
+    const load = importer();
+    const [{ dataID }] = load([
+      localSlice('a', 0, 'a original'),
+      localSlice('b', 1, 'b original'),
+    ]).loadables;
+    await untilLoaded(dataID);
+
+    const copy = load([localSlice('a', 0, 'a other pixels')]);
+
+    expect(copy.loadables.map((loadable) => loadable.dataID)).toEqual([dataID]);
+    expect((await savedContents()).sort()).toEqual([
+      'a original',
+      'b original',
+    ]);
   });
 });
 

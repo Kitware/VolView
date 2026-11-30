@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 describe('parseContentRangeHeader', () => {
   it.each([
     ['bytes 0-1/123', { type: 'range', start: 0, end: 1, length: 123 }],
-    ['bytes 2-5/*', { type: 'range', start: 2, end: 5, length: null }],
+    ['bytes 2-5/*', { type: 'range', start: 2, end: 5, length: undefined }],
   ])('reads %s', (header, range) => {
     expect(parseContentRangeHeader(header)).toEqual(range);
   });

@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { DicomDataset, findElement, readDicomDataset } from '../dicomDataset';
+import {
+  DicomDataset,
+  findElement,
+  readDicomDataset,
+  readPublicDataset,
+  unreadElements,
+} from '../dicomDataset';
 import { sequenceItems } from '../functionalGroups';
 import { concatBytes } from '../../utils';
 import {
@@ -13,6 +19,7 @@ import {
   JAPANESE_NAME,
   JAPANESE_NAME_BYTES,
   MIXED_VR_ELEMENTS,
+  UNREADABLE_PIXEL_MEASURES,
   UTF8_NAME,
   UTF8_NAME_BYTES,
 } from '@/tests/specs/dicomElementFixtures';
@@ -91,7 +98,7 @@ describe('readDicomDataset', () => {
     });
   });
 
-  it('reads a DS value that is not a number as null, not as zero', () => {
+  it('reads a DS value that is not a number as absent, not as zero', () => {
     const dataset = readDicomDataset(
       buildSlice({
         extraElements: [rawElement(0x0040, 0x9224, 'DS', ascii('1\\\\3'))],
@@ -100,7 +107,7 @@ describe('readDicomDataset', () => {
 
     expect(valuesOf(dataset, '00409224')).toEqual({
       kind: 'decimal',
-      values: [1, null, 3],
+      values: [1, undefined, 3],
       text: ['1', '', '3'],
     });
   });
@@ -325,8 +332,30 @@ describe('readDicomDataset', () => {
   it('reports a missing attribute as missing rather than as a default', () => {
     const dataset = readDicomDataset(buildSlice());
 
-    expect(dataset.specificCharacterSet).toBeNull();
+    expect(dataset.specificCharacterSet).toBeUndefined();
     expect(findElement(dataset, SPECIFIC_CHARACTER_SET)).toBeUndefined();
     expect(findElement(dataset, ICC_PROFILE)).toBeUndefined();
+  });
+});
+
+describe('unreadElements', () => {
+  it('names each public element, at any depth, whose value was not read', () => {
+    const dataset = readPublicDataset(
+      buildSlice({
+        extraElements: [
+          // A private sequence whose item claims more bytes than it holds.
+          sequence(
+            0x0029,
+            0x1010,
+            new Uint8Array([0xfe, 0xff, 0x00, 0xe0, 0x40, 0, 0, 0])
+          ),
+          UNREADABLE_PIXEL_MEASURES,
+        ],
+      })
+    );
+
+    expect(unreadElements(dataset)).toEqual([
+      { tag: '00289110', reason: expect.stringContaining('(0028,0030)') },
+    ]);
   });
 });

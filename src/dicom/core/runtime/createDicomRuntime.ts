@@ -15,8 +15,9 @@ export type DicomRuntimeOptions = {
   /** Builds the decoder table around the runtime's worker-backed decoders. */
   decoders?: (decoders: RuntimeDecoders) => DecoderTable;
   /**
-   * Workers per worker-backed decoder, and the decodes one volume runs at
-   * once. Each worker carries its own WASM heap and starts on first use.
+   * Codec workers, which every worker-backed decoder shares, and the decodes
+   * one volume runs at once. Each worker carries its own WASM heaps and
+   * starts on first use.
    */
   decodeConcurrency?: number;
 };

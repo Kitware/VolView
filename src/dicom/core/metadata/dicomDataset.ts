@@ -28,8 +28,8 @@ type DicomValues =
   /** A text VR, one entry per value, with the Specific Character Set applied. */
   | { kind: 'text'; values: string[] }
   /** DS and IS: the numbers, next to the characters the file wrote. A value
-   * that is not a number is null rather than zero. */
-  | { kind: 'decimal'; values: Array<number | null>; text: string[] }
+   * that is not a number is undefined rather than zero. */
+  | { kind: 'decimal'; values: Array<number | undefined>; text: string[] }
   /** A binary numeric VR. */
   | { kind: 'number'; values: number[] }
   /** AT, each value a referenced tag. */
@@ -52,8 +52,8 @@ export type DicomElement = {
 export type DicomDataset = {
   /** Elements in the order the parser reported them. */
   elements: DicomElement[];
-  /** (0008,0005) as this data set declares it, or null when it declares none. */
-  specificCharacterSet: string[] | null;
+  /** (0008,0005) as this data set declares it, absent when it declares none. */
+  specificCharacterSet?: string[];
 };
 
 const tagKey = (group: number, element: number) =>
@@ -76,7 +76,7 @@ const isBytes = (value: ParsedValue): value is Uint8Array =>
 const decimalOf = (text: string) => {
   const trimmed = trimDicomPadding(text);
   const value = Number(trimmed);
-  return trimmed.length > 0 && Number.isFinite(value) ? value : null;
+  return trimmed.length > 0 && Number.isFinite(value) ? value : undefined;
 };
 
 const attributeTagOf = (packed: number) => ({
@@ -100,7 +100,7 @@ const textValues = (
   const raw = values.join(VALUE_DELIMITER);
   return SINGLE_VALUED_TEXT_VRS.has(vr)
     ? [decode.value(raw)]
-    : decode.values(raw);
+    : decode.values(raw, vr);
 };
 
 const classifiedValues = (
@@ -126,7 +126,7 @@ const classifiedValues = (
 const elementValues = (
   parsed: ParsedElement,
   decode: CharacterSetDecoder,
-  charset: string[] | null
+  charset: string[] | undefined
 ): DicomValues => {
   if (parsed.unread)
     return {
@@ -145,7 +145,7 @@ const elementValues = (
 const buildElement = (
   parsed: ParsedElement,
   decode: CharacterSetDecoder,
-  charset: string[] | null
+  charset: string[] | undefined
 ): DicomElement => ({
   tag: tagKey(parsed.group, parsed.element),
   group: parsed.group,
@@ -161,18 +161,18 @@ const declaredCharacterSet = (elements: ParsedElement[]) => {
     (element) =>
       tagKey(element.group, element.element) === SPECIFIC_CHARACTER_SET
   );
-  return found ? found.values.filter(isText).map((name) => name.trim()) : null;
+  return found ? found.values.filter(isText).map(trimDicomPadding) : undefined;
 };
 
 function buildDataset(
   elements: ParsedElement[],
-  inherited: string[] | null,
+  inherited: string[] | undefined,
   inheritedDecoder?: CharacterSetDecoder
 ): DicomDataset {
   const declared = declaredCharacterSet(elements);
   const charset = declared ?? inherited;
   const decode =
-    declared === null && inheritedDecoder
+    declared === undefined && inheritedDecoder
       ? inheritedDecoder
       : characterSetDecoder(charset ?? []);
   return {
@@ -187,7 +187,7 @@ function buildDataset(
  * is filled in.
  */
 export const readDicomDataset = (bytes: Uint8Array) =>
-  buildDataset(parseDicomElements(bytes), null);
+  buildDataset(parseDicomElements(bytes), undefined);
 
 /** Image loading uses public attributes; private payloads stay in the source. */
 const withoutPrivateElements = (dataset: DicomDataset): DicomDataset => ({
@@ -210,3 +210,13 @@ const withoutPrivateElements = (dataset: DicomDataset): DicomDataset => ({
 /** The data set an instance carries, filtered where it is parsed. */
 export const readPublicDataset = (bytes: Uint8Array) =>
   withoutPrivateElements(readDicomDataset(bytes));
+
+type UnreadElement = { tag: DicomTagKey; reason: string };
+
+/** Every element, at any depth, whose value could not be read. */
+export const unreadElements = (dataset: DicomDataset): UnreadElement[] =>
+  dataset.elements.flatMap(({ tag, values }) => {
+    if (values.kind === 'unread') return [{ tag, reason: values.reason }];
+    if (values.kind === 'sequence') return values.items.flatMap(unreadElements);
+    return [];
+  });

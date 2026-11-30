@@ -1,8 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import { assignIds, encodeCollectionKey } from '../assignCollectionIds';
+import { instanceKey } from '../instanceKey';
 import { ORIENTATION_TOLERANCE } from '../orientation';
 import { planDicomCollections } from '../planDicomCollections';
 import type { CollectionKey, DicomCollection } from '../planDicomCollections';
+import { Tags } from '../../metadata/dicomTags';
+import { sliceFacts } from './sliceFixture';
 import {
   IDENTITY_ORIENTATION,
   makeFacts,
@@ -24,14 +27,13 @@ const keyOf = (orientation: string): CollectionKey => ({
 });
 
 const collectionOf = (
-  uids: Array<string | null>,
+  uids: Array<string | undefined>,
   key = keyOf('1,0,0,0,1,0')
 ): DicomCollection => ({
   key,
   members: uids.map((uid) => makeFacts(uid)),
-  reconstruction: { kind: 'regular', sliceSpacing: null },
+  reconstruction: { kind: 'regular' },
   orientation: [1, 0, 0, 0, 1, 0],
-  label: null,
   warnings: [],
 });
 
@@ -65,9 +67,42 @@ describe('assignIds', () => {
     expect(collections[0].id).toBe(encodeCollectionKey(collection.key));
   });
 
+  it('mints ids that encode absent facts as empty values', () => {
+    const pass = (acquisition: string, zs: number[]) =>
+      zs.map((z) =>
+        sliceFacts({
+          sop: `${acquisition}.${z}`,
+          z,
+          tags: {
+            [Tags.AcquisitionNumber]: acquisition,
+            [Tags.SamplesPerPixel]: '',
+          },
+        })
+      );
+    const unplaced = sliceFacts({
+      sop: '9',
+      orientation: null,
+      tags: { [Tags.SamplesPerPixel]: '' },
+    });
+
+    const collections = assignIds(
+      planDicomCollections({
+        seriesKey: SERIES_KEY,
+        instances: [...pass('1', [0, 1, 2]), ...pass('2', [0, 1, 2]), unplaced],
+      }),
+      []
+    );
+
+    expect(idsOf(collections)).toEqual([
+      'series-1|rows=4|columns=4|samplesPerPixel=|numberOfFrames=1|orientation=1%2C0%2C0%2C0%2C1%2C0|acquisition=1|phase=|echo=|b-value=|sequence=|thickness=|series=|date=',
+      'series-1|rows=4|columns=4|samplesPerPixel=|numberOfFrames=1|orientation=1%2C0%2C0%2C0%2C1%2C0|acquisition=2|phase=|echo=|b-value=|sequence=|thickness=|series=|date=',
+      'series-1|rows=4|columns=4|samplesPerPixel=|numberOfFrames=1|orientation=|acquisition=|phase=|echo=|b-value=|sequence=|thickness=|series=1|date=|geometry=unreadable',
+    ]);
+  });
+
   it('keeps the committed id when key and members are unchanged', () => {
     const collection = collectionOf(['a', 'b']);
-    const committed = [{ id: 'visible-1', sopInstanceUids: ['a', 'b'] }];
+    const committed = [{ id: 'visible-1', memberKeys: ['a', 'b'] }];
 
     const collections = assignIds([collection], committed);
 
@@ -98,9 +133,7 @@ describe('assignIds', () => {
     );
     const committed = before.map((collection) => ({
       id: collection.id,
-      sopInstanceUids: collection.members.flatMap((member) =>
-        member.sopInstanceUid === null ? [] : [member.sopInstanceUid]
-      ),
+      memberKeys: collection.members.map(instanceKey),
     }));
     const after = assignIds(
       planDicomCollections({
@@ -118,35 +151,18 @@ describe('assignIds', () => {
     expect(after[0].id).not.toBe(encodeCollectionKey(after[0].key));
   });
 
-  it('gives a committed id to the collection holding most of its members', () => {
-    const majority = collectionOf(['a', 'b', 'c'], keyOf('1,0,0,0,1,0'));
-    const remainder = collectionOf(['d'], keyOf('0,1,0,0,0,1'));
-    const committed = [
-      { id: 'visible-1', sopInstanceUids: ['a', 'b', 'c', 'd'] },
-    ];
+  it('mints for a collection holding only part of a committed one', () => {
+    const collection = collectionOf(['a', 'b', 'c']);
+    const committed = [{ id: 'visible-1', memberKeys: ['a', 'b', 'c', 'd'] }];
 
-    const collections = assignIds([majority, remainder], committed);
+    const collections = assignIds([collection], committed);
 
-    expect(collections[0].id).toBe('visible-1');
-    expect(collections[1].id).not.toBe('visible-1');
-  });
-
-  it('mints for both halves of an evenly split committed collection', () => {
-    const left = collectionOf(['a', 'b'], keyOf('1,0,0,0,1,0'));
-    const right = collectionOf(['c', 'd'], keyOf('0,1,0,0,0,1'));
-    const committed = [
-      { id: 'visible-1', sopInstanceUids: ['a', 'b', 'c', 'd'] },
-    ];
-
-    const collections = assignIds([left, right], committed);
-
-    expect(idsOf(collections)).not.toContain('visible-1');
-    expect(new Set(idsOf(collections)).size).toBe(2);
+    expect(collections[0].id).toBe(encodeCollectionKey(collection.key));
   });
 
   it('mints when nothing overlaps, without reusing a committed id', () => {
     const collection = collectionOf(['a']);
-    const committed = [{ id: 'visible-1', sopInstanceUids: ['x', 'y'] }];
+    const committed = [{ id: 'visible-1', memberKeys: ['x', 'y'] }];
 
     const collections = assignIds([collection], committed);
 
@@ -159,7 +175,7 @@ describe('assignIds', () => {
     const committed = [
       {
         id: encodeCollectionKey(collection.key),
-        sopInstanceUids: ['x'],
+        memberKeys: ['x'],
       },
     ];
 
@@ -168,45 +184,24 @@ describe('assignIds', () => {
     expect(collections[0].id).not.toBe(committed[0].id);
   });
 
-  it('prefers the committed collection it overlaps most', () => {
-    const collection = collectionOf(['a', 'b', 'c', 'd', 'e']);
-    const committed = [
-      { id: 'small', sopInstanceUids: ['a', 'b'] },
-      { id: 'large', sopInstanceUids: ['c', 'd', 'e'] },
-    ];
-
-    const collections = assignIds([collection], committed);
-
-    expect(collections[0].id).toBe('large');
-  });
-
-  it('breaks an equal overlap on the smallest committed id', () => {
-    const collection = collectionOf(['a', 'b', 'c', 'd']);
-    const committed = [
-      { id: 'zeta', sopInstanceUids: ['a', 'b'] },
-      { id: 'alpha', sopInstanceUids: ['c', 'd'] },
-    ];
-
-    const collections = assignIds([collection], committed);
-
-    expect(collections[0].id).toBe('alpha');
-  });
-
-  it('measures overlap only on members that have a SOP Instance UID', () => {
-    const collection = collectionOf([null, 'a']);
-    const committed = [{ id: 'visible-1', sopInstanceUids: ['a'] }];
+  it('claims a committed collection beside members without a SOP Instance UID', () => {
+    const collection = collectionOf([undefined, 'a']);
+    const committed = [{ id: 'visible-1', memberKeys: ['a'] }];
 
     const collections = assignIds([collection], committed);
 
     expect(collections[0].id).toBe('visible-1');
   });
 
-  it('mints for a collection whose members all lack a SOP Instance UID', () => {
-    const collection = collectionOf([null, null]);
-    const committed = [{ id: 'visible-1', sopInstanceUids: ['a'] }];
+  it('claims through members without a SOP Instance UID by their identity', () => {
+    const collection = collectionOf([undefined, undefined]);
+    const committed = [
+      { id: 'visible-1', memberKeys: [instanceKey(collection.members[0])] },
+    ];
 
-    const collections = assignIds([collection], committed);
-
-    expect(collections[0].id).not.toBe('visible-1');
+    expect(idsOf(assignIds([collection], committed))).toEqual(['visible-1']);
+    expect(
+      idsOf(assignIds([collectionOf([undefined, undefined])], committed))
+    ).not.toEqual(['visible-1']);
   });
 });

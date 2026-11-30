@@ -10,24 +10,24 @@ export function createComlinkLane<Api, Job, Result>(
   label: string,
   call: (remote: Comlink.Remote<Api>, job: Job) => Promise<Result>
 ): Lane<Job, Result> {
-  let worker: { worker: Worker; remote: Comlink.Remote<Api> } | null = null;
+  let worker: { worker: Worker; remote: Comlink.Remote<Api> } | undefined;
   let rejectActive: ((reason: unknown) => void) | undefined;
   const reset = (reason: unknown) => {
     if (worker) {
       worker.remote[Comlink.releaseProxy]();
       worker.worker.terminate();
-      worker = null;
+      worker = undefined;
     }
     rejectActive?.(reason);
   };
   const start = () => {
     const created = createWorker();
-    created.addEventListener('error', () =>
-      reset(new Error(`${label} worker failed`))
-    );
-    created.addEventListener('messageerror', () =>
-      reset(new Error(`${label} worker message failed`))
-    );
+    // A terminated worker's queued event must not stop its successor.
+    const fail = (reason: string) => () => {
+      if (worker?.worker === created) reset(new Error(`${label} ${reason}`));
+    };
+    created.addEventListener('error', fail('worker failed'));
+    created.addEventListener('messageerror', fail('worker message failed'));
     worker = { worker: created, remote: Comlink.wrap<Api>(created) };
     return worker;
   };

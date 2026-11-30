@@ -13,6 +13,7 @@ import { fromBlob, fromUrl, readBytes } from '../../source/byteSource';
 import { trackedSource } from '@/tests/byteSourceFixtures';
 import { concatBytes } from '../../utils';
 import {
+  part10File,
   rawElement,
   sequenceItem,
   stripFileMeta,
@@ -37,7 +38,7 @@ const recordingReader = () => {
   const seen: Uint8Array[] = [];
   const readDataset = (header: Uint8Array) => {
     seen.push(header);
-    return { elements: [], specificCharacterSet: null };
+    return { elements: [] };
   };
   return { seen, readDataset };
 };
@@ -92,6 +93,45 @@ describe('readInstance over byte sources', () => {
     }
   );
 
+  it.each([
+    { name: 'defined-length item', item: sequenceItem },
+    { name: 'undefined-length item', item: undefinedLengthItem },
+  ])(
+    'reads an undefined-length UN whose $name keeps Explicit VR',
+    async ({ item }) => {
+      const payload = new Uint8Array([1, 2, 3, 4]);
+      const content = concatBytes([
+        rawElement(0x0029, 0x1010, 'LO', new TextEncoder().encode('PRIVATE ')),
+        rawElement(0x0029, 0x1011, 'OB', payload),
+      ]);
+      const bytes = syntheticSlice({
+        extraElements: [
+          rawElement(0x0029, 0x0010, 'LO', new TextEncoder().encode('VENDOR')),
+          undefinedLengthUnknown(0x0029, 0x1020, item(content)),
+        ],
+      });
+
+      const { dataset, pixelData } = await readHeader(bytes, 7);
+
+      expect(
+        readDicomDataset(bytes).elements.find((el) => el.tag === '00291020')
+          ?.values
+      ).toMatchObject({
+        kind: 'sequence',
+        items: [
+          {
+            elements: [
+              { tag: '00291010', values: { values: ['PRIVATE '] } },
+              { tag: '00291011', values: { kind: 'bytes', values: [payload] } },
+            ],
+          },
+        ],
+      });
+      expect(dataset).toEqual(readDicomDataset(syntheticSlice()));
+      expect(pixelData?.offset).toBe(pixelDataStart(bytes));
+    }
+  );
+
   it('reads the header and where Pixel Data starts', async () => {
     const bytes = largeSlice();
     const { source } = trackedSource(bytes, CHUNK);
@@ -117,7 +157,7 @@ describe('readInstance over byte sources', () => {
 
     await readInstance(source, never());
 
-    expect(stats.cancelled).toBe(1);
+    expect(stats.canceled).toBe(1);
     expect(stats.delivered).toBeLessThanOrEqual(
       pixelDataStart(bytes) + 2 * CHUNK
     );
@@ -171,15 +211,107 @@ describe('readInstance over byte sources', () => {
       const instance = await readHeader(bare, 64);
 
       expect(instance.dataset).toEqual(readDicomDataset(bytes));
-      expect(instance.layout).toEqual({
-        preamble: false,
-        fileMeta: false,
-        transferSyntaxUid,
-      });
+      expect(instance.layout).toEqual({ preamble: false, fileMeta: false });
       expect(instance.transferSyntaxUid).toBe(transferSyntaxUid);
       expect(instance.pixelData).toEqual({
         offset: bare.length - pixelBytes - headLength,
         valueOffset: bare.length - pixelBytes,
+        length: pixelBytes,
+        vr: 'OW',
+      });
+    }
+  );
+
+  it.each([
+    { named: EXPLICIT_VR_LITTLE_ENDIAN, implicitVr: true, headLength: 8 },
+    { named: IMPLICIT_VR_LITTLE_ENDIAN, implicitVr: false, headLength: 12 },
+  ])(
+    'reads a data set in the other VR form than its file meta names ($named)',
+    async ({ named, implicitVr, headLength }) => {
+      const bytes = syntheticSlice({ implicitVr, rows: 4, cols: 4 });
+      const mislabeled = part10File(
+        '1.2.840.10008.5.1.4.1.1.4',
+        '1.2.826.0.1.3680043.10.998.3',
+        named,
+        stripFileMeta(bytes)
+      );
+      const actual = implicitVr
+        ? IMPLICIT_VR_LITTLE_ENDIAN
+        : EXPLICIT_VR_LITTLE_ENDIAN;
+      const pixelBytes = 4 * 4 * 2;
+
+      const instance = await readHeader(mislabeled, 64);
+
+      expect(instance.dataset).toEqual(readDicomDataset(bytes));
+      expect(instance.layout).toEqual({ preamble: true, fileMeta: true });
+      expect(instance.transferSyntaxUid).toBe(actual);
+      expect(instance.pixelData).toEqual({
+        offset: mislabeled.length - pixelBytes - headLength,
+        valueOffset: mislabeled.length - pixelBytes,
+        length: pixelBytes,
+        vr: 'OW',
+      });
+    }
+  );
+
+  const metaGroupOf = (bytes: Uint8Array) =>
+    stripPreamble(bytes).subarray(0, -stripFileMeta(bytes).length);
+  const DICM = concatBytes([
+    new Uint8Array(128),
+    new TextEncoder().encode('DICM'),
+  ]);
+
+  it.each([
+    {
+      name: 'no file meta, explicit VR',
+      implicitVr: false,
+      meta: () => new Uint8Array(),
+      fileMeta: false,
+    },
+    {
+      name: 'no file meta, implicit VR',
+      implicitVr: true,
+      meta: () => new Uint8Array(),
+      fileMeta: false,
+    },
+    {
+      name: 'implicit VR file meta',
+      implicitVr: true,
+      meta: (bytes: Uint8Array) => toImplicitVr(metaGroupOf(bytes)),
+      fileMeta: false,
+    },
+    {
+      name: 'file meta naming no transfer syntax, implicit VR',
+      implicitVr: true,
+      meta: () =>
+        rawElement(0x0002, 0x0002, 'UI', new TextEncoder().encode('1.2\0')),
+      fileMeta: true,
+    },
+  ])(
+    'reads a DICM file with $name in the syntax its data set shows',
+    async ({ implicitVr, meta, fileMeta }) => {
+      const bytes = syntheticSlice({
+        patientName: 'DOE^JOHN',
+        implicitVr,
+        rows: 4,
+        cols: 4,
+      });
+      const file = concatBytes([DICM, meta(bytes), stripFileMeta(bytes)]);
+      const actual = implicitVr
+        ? IMPLICIT_VR_LITTLE_ENDIAN
+        : EXPLICIT_VR_LITTLE_ENDIAN;
+      const pixelBytes = 4 * 4 * 2;
+      const headLength = implicitVr ? 8 : 12;
+
+      const instance = await readHeader(file, 64);
+
+      expect(getDatasetTag(instance.dataset, '00100010')).toBe('DOE^JOHN');
+      expect(getDatasetTag(instance.dataset, Tags.Rows)).toBe('4');
+      expect(instance.layout).toEqual({ preamble: true, fileMeta });
+      expect(instance.transferSyntaxUid).toBe(actual);
+      expect(instance.pixelData).toEqual({
+        offset: file.length - pixelBytes - headLength,
+        valueOffset: file.length - pixelBytes,
         length: pixelBytes,
         vr: 'OW',
       });
@@ -235,7 +367,7 @@ describe('readInstance over byte sources', () => {
 
     expect(dataset).toEqual(readDicomDataset(bytes));
     expect(dataset.elements.length).toBeGreaterThan(1);
-    expect(pixelData).toBeNull();
+    expect(pixelData).toBeUndefined();
     expect(transferSyntaxUid).toBe(EXPLICIT_VR_LITTLE_ENDIAN);
   });
 
@@ -253,7 +385,7 @@ describe('readInstance over byte sources', () => {
     const { dataset, pixelData } = await readInstance(source, never());
 
     expect(dataset).toEqual(readDicomDataset(header));
-    expect(pixelData).toBeNull();
+    expect(pixelData).toBeUndefined();
     expect(stats.delivered).toBeLessThan(bytes.length / 2);
   });
 
@@ -267,8 +399,17 @@ describe('readInstance over byte sources', () => {
       'RTDOSE'
     );
     expect(getDatasetTag(shortcut.dataset, '00100010')).toBeUndefined();
-    expect(shortcut.pixelData).toBeNull();
+    expect(shortcut.pixelData).toBeUndefined();
     expect(skipped.stats.delivered).toBeLessThan(pixelDataStart(bytes));
+  });
+
+  it('reads an RT Image whose modality is padded with a null to its Pixel Data', async () => {
+    const bytes = syntheticSlice({ modality: 'RTIMAGE\0' });
+
+    const { dataset, pixelData } = await readHeader(bytes, 7);
+
+    expect(getDatasetTag(dataset, Tags.Rows)).toBe('4');
+    expect(pixelData?.offset).toBe(pixelDataStart(bytes));
   });
 
   it('rejects a byte source that is not DICOM', async () => {

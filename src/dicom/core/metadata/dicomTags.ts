@@ -49,6 +49,8 @@ export const Tags = {
   PhysicalUnitsYDirection: '00186026',
   PhysicalDeltaX: '0018602C',
   PhysicalDeltaY: '0018602E',
+  ConcatenationUID: '00209161',
+  ConcatenationFrameOffsetNumber: '00209228',
 };
 
 // DICOM SOP Class UIDs for Ultrasound Multi-frame Image Storage. The current

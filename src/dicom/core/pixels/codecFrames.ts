@@ -1,4 +1,10 @@
+import { volumeBufferType, type VolumeBufferName } from '../volume/pixelFormat';
 import { splitEncapsulatedFrames } from './encapsulatedFrames';
+import {
+  decodeNativeFrames,
+  type NativeFramesJob,
+  type NativePixelFormat,
+} from './nativeFrame';
 
 export type FrameShape = Readonly<{
   columns: number;
@@ -20,13 +26,17 @@ export type FrameCodec = (
   frame: Uint8Array
 ) => Readonly<{ shape: FrameShape; precision: number; samples: Uint8Array }>;
 
-export type CodecName =
-  | 'htj2k'
-  | 'jpeg'
-  | 'jpeg2000'
-  | 'jpegLossless'
-  | 'jpegLs'
-  | 'rle';
+/** Each codec's name in messages. */
+export const CODEC_NAMES = {
+  htj2k: 'HTJ2K',
+  jpeg: 'JPEG',
+  jpeg2000: 'JPEG 2000',
+  jpegLossless: 'JPEG Lossless',
+  jpegLs: 'JPEG-LS',
+  rle: 'RLE',
+} as const;
+
+export type CodecName = keyof typeof CODEC_NAMES;
 
 export type CodecJob = Readonly<{
   codec: CodecName;
@@ -37,7 +47,18 @@ export type CodecJob = Readonly<{
   shape: FrameShape;
   /** The header's, for codestreams that do not state their color space. */
   photometricInterpretation: string;
+  /** The frames' formats as `frameFormats` gives them, as the codec returns its samples. */
+  formats: readonly NativePixelFormat[];
+  /** Whether a codestream precision above Bits Stored is kept. */
+  keepsPrecision: boolean;
+  /** The element type the finished samples are stored in. */
+  target: VolumeBufferName;
 }>;
+
+/** A codec's job, or uncompressed frames the native decoder reads as one unit. */
+export type CodecWorkerJob =
+  | CodecJob
+  | (NativeFramesJob & Readonly<{ codec: 'native' }>);
 
 const sameShape = (a: FrameShape, b: FrameShape) =>
   a.columns === b.columns &&
@@ -83,4 +104,38 @@ export function decodeEncapsulatedFrames(
     bytes.set(frame.samples, index * samples.length)
   );
   return { bytes, precision, ...shape };
+}
+
+const describe = (shape: FrameShape) =>
+  `${shape.columns}x${shape.rows}, ${shape.components} samples of ${shape.bytesPerSample * 8} bits`;
+
+function checkShape(name: string, decoded: FrameShape, declared: FrameShape) {
+  if (describe(decoded) !== describe(declared))
+    throw new Error(
+      `${name} frames decode to ${describe(decoded)}; the header declares ${describe(declared)}`
+    );
+}
+
+/** `formats` with Bits Stored raised to a codestream precision that exceeds it. */
+const holding = (formats: readonly NativePixelFormat[], precision: number) =>
+  precision > formats[0].bitsStored
+    ? formats.map((format) => ({
+        ...format,
+        bitsStored: precision,
+      }))
+    : formats;
+
+/** A job's decoded frames finished as native ones, in its target element type. */
+export function finishCodecFrames(
+  name: string,
+  job: CodecJob,
+  decoded: DecodedFrames
+) {
+  checkShape(name, decoded, job.shape);
+  return decodeNativeFrames(
+    decoded.bytes,
+    job.keepsPrecision ? holding(job.formats, decoded.precision) : job.formats,
+    volumeBufferType(job.target),
+    job.frameCount
+  );
 }

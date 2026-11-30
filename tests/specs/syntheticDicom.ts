@@ -79,7 +79,9 @@ const textElement =
       group,
       element,
       vr,
-      enc.encode(value.length % 2 ? value + (vr === 'UI' ? '\0' : ' ') : value)
+      enc.encode(
+        value.length % 2 === 1 ? value + (vr === 'UI' ? '\0' : ' ') : value
+      )
     );
 
 const ui = textElement('UI');
@@ -222,13 +224,13 @@ export const toImplicitVr = (dataset: Uint8Array): Uint8Array => {
   return combine(...out);
 };
 
-// DICOM element values must have an even length, so an odd-sized 8-bit frame
-// gets a trailing pad byte.
-const frameBytes8 = (sampleCount: number, value: number) => {
-  const bytes = new Uint8Array(sampleCount + (sampleCount % 2));
-  bytes.fill(value & 0xff, 0, sampleCount);
-  return bytes;
-};
+// DICOM element values must have an even length; frames stay contiguous, so
+// only the end of Pixel Data is padded.
+const padToEven = (bytes: Uint8Array) =>
+  bytes.length % 2 === 0 ? bytes : combine(bytes, new Uint8Array(1));
+
+const frameBytes8 = (sampleCount: number, value: number) =>
+  new Uint8Array(sampleCount).fill(value & 0xff);
 
 const frameBytes16 = (sampleCount: number, value: number) => {
   const bytes = new Uint8Array(sampleCount * 2);
@@ -241,9 +243,7 @@ const frameBytes16 = (sampleCount: number, value: number) => {
 const rgbFrame = (samples: readonly number[], count: number, bits: number) => {
   if (bits !== 8 || samples.length !== count * 3)
     throw new Error('RGB fixtures require three 8-bit samples per pixel');
-  const bytes = new Uint8Array(samples.length + (samples.length % 2));
-  bytes.set(samples);
-  return bytes;
+  return Uint8Array.from(samples);
 };
 
 export type SyntheticSliceOptions = {
@@ -368,15 +368,17 @@ export function buildSyntheticDicom(opts: SyntheticSliceOptions) {
     );
   }
 
-  const pixels = rgbPixels
-    ? rgbFrame(rgbPixels, rows * cols, bitsAllocated)
-    : combine(
-        ...(framePixelValues ?? [pixelValue]).map((value) =>
-          bitsAllocated === 8
-            ? frameBytes8(rows * cols, value)
-            : frameBytes16(rows * cols, value)
+  const pixels = padToEven(
+    rgbPixels
+      ? rgbFrame(rgbPixels, rows * cols, bitsAllocated)
+      : combine(
+          ...(framePixelValues ?? [pixelValue]).map((value) =>
+            bitsAllocated === 8
+              ? frameBytes8(rows * cols, value)
+              : frameBytes16(rows * cols, value)
+          )
         )
-      );
+  );
 
   const explicitDataset = combine(
     ...(specificCharacterSet == null

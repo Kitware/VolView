@@ -1,4 +1,4 @@
-import { datasetFromTags } from '@/tests/dicomDataset';
+import { datasetFromTags, instanceFor } from '@/tests/dicomDataset';
 import { describe, it, expect } from 'vitest';
 import {
   readGeometryFacts,
@@ -6,7 +6,13 @@ import {
 } from '../../collections/instanceFacts';
 import { reconstructVolume } from '../../collections/reconstructVolume';
 import { Tags } from '../../metadata/dicomTags';
-import { volumeLayout, type VolumeSource } from '../volumeLayout';
+import { getDatasetTag } from '../../metadata/datasetAccess';
+import {
+  planVolumeAllocation,
+  volumeLayout,
+  type VolumeSource,
+} from '../volumeLayout';
+import { plannedUpdate } from '@/tests/dicomVolumeFixtures';
 
 function volumeSource(overrides: Record<string, string> = {}) {
   const metadata = {
@@ -33,7 +39,7 @@ function positionedSource(z: number, overrides: Record<string, string> = {}) {
 const AXIAL = [1, 0, 0, 0, 1, 0];
 
 /** Plans the members' stack as the collection planner would, then lays it out. */
-function layoutOf(sources: VolumeSource[], orientation: number[] | null) {
+function layoutOf(sources: VolumeSource[], orientation: number[] | undefined) {
   const reconstruction = reconstructVolume(
     sources.map((item) => readGeometryFacts(item.dataset)),
     sliceNormalOf(orientation)
@@ -141,10 +147,10 @@ describe('volumeLayout', () => {
   it('gives no direction for an orientation that spans no plane', () => {
     const layout = layoutOf(
       [volumeSource({ [Tags.ImageOrientationPatient]: '1\\0\\0\\1\\0\\0' })],
-      null
+      undefined
     );
 
-    expect(layout.direction).toBeNull();
+    expect(layout.direction).toBeUndefined();
   });
 
   it('leaves the Z spacing alone when no position can be read', () => {
@@ -203,5 +209,126 @@ describe('volumeLayout', () => {
     );
 
     expect(spacingOf(layout)[2]).toBe(0.5);
+  });
+});
+
+/** Registers the headers as one import and plans the volume they fill. */
+function planned(headers: Array<Record<string, string>>) {
+  const { collection, members } = plannedUpdate(
+    headers.map((overrides) => instanceFor(volumeSource(overrides).dataset))
+  );
+  return {
+    members,
+    reconstruction: collection.reconstruction,
+    ...planVolumeAllocation(
+      members,
+      collection.orientation,
+      collection.reconstruction
+    ),
+  };
+}
+
+const sopUidsOf = (members: readonly VolumeSource[]) =>
+  members.map(({ dataset }) => getDatasetTag(dataset, Tags.SOPInstanceUID));
+
+describe('planVolumeAllocation', () => {
+  it('loads a skewed oblique stack in position order along its normal, with a warning', () => {
+    // The unit row and the unit cross product of the cosines as printed.
+    const row = [0.94038, 0.34014, 0];
+    const normal = [-0.31714, 0.87679, 0.36147];
+    const { members, reconstruction, layout, warnings } = planned(
+      [0, 1, 2].map((index) => ({
+        [Tags.SOPInstanceUID]: `1.2.3.${index + 1}`,
+        [Tags.ImageOrientationPatient]: '0.94\\0.34\\0\\-0.12\\0.34\\-0.93',
+        [Tags.ImagePositionPatient]: normal
+          .map((value) => value * 5 * index)
+          .join('\\'),
+        [Tags.InstanceNumber]: String(3 - index),
+      }))
+    );
+
+    expect(reconstruction.kind).toBe('regular');
+    expect(reconstruction.sliceSpacing).toBeCloseTo(5, 4);
+    expect(sopUidsOf(members)).toEqual(['1.2.3.1', '1.2.3.2', '1.2.3.3']);
+    const direction = layout.direction!;
+    [...direction.slice(0, 3), ...direction.slice(6)].forEach((cosine, index) =>
+      expect(cosine).toBeCloseTo([...row, ...normal][index], 4)
+    );
+    expect(warnings).toEqual([
+      [
+        'Skewed slice orientation',
+        expect.stringContaining('0.16 degrees off square'),
+      ],
+    ]);
+  });
+
+  it('warns about a skewed slice that follows square ones', () => {
+    const { warnings } = planned(
+      ['1\\0\\0\\0\\1\\0', '1\\0\\0\\0.05\\1\\0'].map((orientation, index) => ({
+        [Tags.SOPInstanceUID]: `1.2.3.${index + 1}`,
+        [Tags.ImageOrientationPatient]: orientation,
+        [Tags.ImagePositionPatient]: `0\\0\\${index}`,
+      }))
+    );
+
+    expect(warnings).toEqual([
+      [
+        'Skewed slice orientation',
+        expect.stringContaining('2.9 degrees off square'),
+      ],
+    ]);
+  });
+
+  // Two files whose slices carry no Image Position (Patient).
+  const positionless = (declared: Record<string, string>) =>
+    planned(
+      [1, 2].map((number) => ({
+        [Tags.SOPInstanceUID]: `1.2.3.${number}`,
+        [Tags.ImageOrientationPatient]: '',
+        [Tags.ImagePositionPatient]: '',
+        [Tags.InstanceNumber]: String(number),
+        ...declared,
+      }))
+    );
+
+  it.each([
+    ['their Slice Thickness', { [Tags.SliceThickness]: '5' }, 5],
+    ['1', {}, 1],
+  ])(
+    'spaces a positionless stack by %s, with a warning',
+    (_case, declared, spacing) => {
+      const { layout, warnings } = positionless(declared);
+
+      expect(layout.spacing[2]).toBe(spacing);
+      expect(warnings).toEqual([
+        [
+          'Slice spacing assumed',
+          expect.stringContaining(`${spacing} mm apart`),
+        ],
+      ]);
+    }
+  );
+
+  it('spaces a positionless stack by its declared Spacing Between Slices without a warning', () => {
+    const { layout, warnings } = positionless({
+      [Tags.SpacingBetweenSlices]: '2.5',
+      [Tags.SliceThickness]: '5',
+    });
+
+    expect(layout.spacing[2]).toBe(2.5);
+    expect(warnings).toEqual([]);
+  });
+
+  it('keeps the frames of one instance spaced by its Slice Thickness quiet', () => {
+    const { layout, warnings } = planned([
+      {
+        [Tags.NumberOfFrames]: '32',
+        [Tags.ImagePositionPatient]: '',
+        [Tags.SliceThickness]: '0.25',
+      },
+    ]);
+
+    expect(layout.spacing[2]).toBe(0.25);
+    expect(warnings).toEqual([]);
   });
 });

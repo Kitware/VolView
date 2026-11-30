@@ -1,8 +1,7 @@
 import type { DicomDataset, DicomElement } from './dicomDataset';
 import { findElement } from './dicomDataset';
-import { getDatasetTag } from './datasetAccess';
+import { getDatasetTag, getDatasetText } from './datasetAccess';
 import { sequenceItems } from './functionalGroups';
-import { trimDicomPadding } from '../utils';
 
 /** A Modality LUT Sequence item: the table that replaces Rescale Slope and Intercept. */
 export type ModalityLut = Readonly<{
@@ -27,17 +26,23 @@ const DISPLAYED_AS_STORED = new Set([
   '1.2.840.10008.5.1.4.1.1.12.3',
 ]);
 
-const tableItem = (dataset: DicomDataset | null | undefined) => {
+const tableItem = (dataset: DicomDataset | undefined) => {
   if (!dataset) return undefined;
-  const sopClass = trimDicomPadding(getDatasetTag(dataset, '00080016') ?? '');
+  const sopClass = getDatasetText(dataset, '00080016');
   if (DISPLAYED_AS_STORED.has(sopClass)) return undefined;
-  return sequenceItems(dataset, MODALITY_LUT_SEQUENCE).find(
-    (item) => getDatasetTag(item, LUT_DESCRIPTOR) && findElement(item, LUT_DATA)
-  );
+  return sequenceItems(dataset, MODALITY_LUT_SEQUENCE).find((item) => {
+    const data = findElement(item, LUT_DATA)?.values;
+    return (
+      getDatasetTag(item, LUT_DESCRIPTOR) !== undefined &&
+      data !== undefined &&
+      'values' in data &&
+      data.values.length > 0
+    );
+  });
 };
 
 /** Bits of the values an applied Modality LUT yields, or undefined with none. */
-export function modalityLutBits(dataset: DicomDataset | null | undefined) {
+export function modalityLutBits(dataset: DicomDataset | undefined) {
   const item = tableItem(dataset);
   const bits = Number(getDatasetTag(item, LUT_DESCRIPTOR)?.split('\\')[2]);
   return item && bits >= 1 && bits <= 16 ? bits : undefined;
@@ -52,9 +57,12 @@ function tableValues(
   if (data.kind === 'number') return Uint16Array.from(data.values);
   if (data.kind !== 'bytes') return undefined;
   const [bytes] = data.values;
-  // A table shorter than two bytes an entry holds one byte an entry.
+  // A table shorter than two bytes an entry holds one byte an entry, paired
+  // in OW words that big endian stores swapped.
   if (bytes.length < entries * 2)
-    return Uint16Array.from(bytes.subarray(0, entries));
+    return Uint16Array.from(bytes.subarray(0, entries), (byte, index) =>
+      littleEndian ? byte : bytes[index ^ 1]
+    );
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
   return Uint16Array.from({ length: entries }, (_, index) =>
     view.getUint16(index * 2, littleEndian)
@@ -68,16 +76,16 @@ export function readModalityLut(
 ): ModalityLut | undefined {
   const item = tableItem(dataset);
   const bits = modalityLutBits(dataset);
-  if (!item || !bits) return undefined;
+  if (!item || bits === undefined) return undefined;
+  // 16 bit values whatever the VR; Pixel Representation signs only the first.
   const [count, first] = getDatasetTag(item, LUT_DESCRIPTOR)!
     .split('\\')
-    .map(Number);
+    .map((value) => Number(value) & 0xffff);
   const values = tableValues(
     findElement(item, LUT_DATA)!.values,
     count || 2 ** 16,
     littleEndian
   );
-  // Implicit VR reads the descriptor as unsigned, whatever the pixels are.
   const signed = Number(getDatasetTag(dataset, '00280103')) === 1;
   const firstMapped = signed && first > 0x7fff ? first - 0x10000 : first;
   return values && { firstMapped, bits, values };

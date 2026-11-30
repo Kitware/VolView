@@ -21,6 +21,27 @@ export type VolumeBufferConstructor =
   | typeof Float64Array;
 export type VolumeBuffer = InstanceType<VolumeBufferConstructor>;
 
+const VOLUME_BUFFER_TYPES = {
+  Int8Array,
+  Uint8Array,
+  Int16Array,
+  Uint16Array,
+  Int32Array,
+  Uint32Array,
+  Float32Array,
+  Float64Array,
+} satisfies Record<string, VolumeBufferConstructor>;
+
+/** An element type by name, as a message to a worker carries it. */
+export type VolumeBufferName = keyof typeof VOLUME_BUFFER_TYPES;
+
+// Built-in constructors keep their names in a minified build.
+export const volumeBufferName = (Target: VolumeBufferConstructor) =>
+  Target.name as VolumeBufferName;
+
+export const volumeBufferType = (name: VolumeBufferName) =>
+  VOLUME_BUFFER_TYPES[name];
+
 export type ValueRange = { min: number; max: number };
 export type Rescale = { rescaleSlope: number; rescaleIntercept: number };
 
@@ -80,12 +101,12 @@ export function samplesAreIntegral(
 
 /**
  * The sample depth of a palette color instance, which decodes to RGB: 8 bit
- * pixels take each entry's high byte, as GDCM takes it. Null for other
+ * pixels take each entry's high byte, as GDCM takes it. Undefined for other
  * instances.
  */
-export function paletteSampleBits(metadata: DicomDataset | null | undefined) {
+export function paletteSampleBits(metadata: DicomDataset | undefined) {
   const photometric = getDatasetTag(metadata, Tags.PhotometricInterpretation);
-  if (trimDicomPadding(photometric ?? '') !== 'PALETTE COLOR') return null;
+  if (trimDicomPadding(photometric ?? '') !== 'PALETTE COLOR') return undefined;
   const descriptor = getDatasetTag(metadata, Tags.RedPaletteColorLUTDescriptor);
   const entryBits = Number(descriptor?.split('\\')[2]) === 8 ? 8 : 16;
   const bitsAllocated = numberOr(
@@ -102,12 +123,12 @@ export function paletteSampleBits(metadata: DicomDataset | null | undefined) {
  * default: BitsStored is Type 1, so a conforming instance always carries one.
  */
 export function getPixelFormat(
-  metadata: DicomDataset | null | undefined,
+  metadata: DicomDataset | undefined,
   frameIndex = 0
 ) {
   const valueOf = (tag: string) => getFrameTag(metadata, tag, frameIndex);
   const paletteBits = paletteSampleBits(metadata);
-  if (paletteBits)
+  if (paletteBits !== undefined)
     return {
       bitsStored: paletteBits,
       pixelRepresentation: 0,
@@ -117,7 +138,7 @@ export function getPixelFormat(
   // The Modality LUT module belongs to grayscale; color has no rescale.
   const color = numberOr(valueOf(Tags.SamplesPerPixel), 1) > 1;
   const tableBits = color ? undefined : modalityLutBits(metadata);
-  if (tableBits)
+  if (tableBits !== undefined)
     return {
       bitsStored: tableBits,
       pixelRepresentation: 0,
@@ -139,12 +160,12 @@ type PixelFormat = ReturnType<typeof getPixelFormat>;
  * The values an instance can decode to. Decoders apply RescaleSlope and
  * RescaleIntercept, so this is the range after rescaling.
  *
- * Null when BitsStored is missing, since nothing can be derived without it.
+ * Undefined when BitsStored is missing, since nothing can be derived without it.
  */
 export function getRescaledValueRange(format: PixelFormat) {
   const { bitsStored, pixelRepresentation, rescaleSlope, rescaleIntercept } =
     format;
-  if (!Number.isInteger(bitsStored) || bitsStored <= 0) return null;
+  if (!Number.isInteger(bitsStored) || bitsStored <= 0) return undefined;
 
   const isSigned = pixelRepresentation === 1;
   const storedMin = isSigned ? -(2 ** (bitsStored - 1)) : 0;
@@ -196,8 +217,15 @@ function fractionalBufferType(usable: UsableFormat[]) {
 }
 
 function integralBufferType(usable: UsableFormat[]): VolumeBufferConstructor {
-  const min = Math.min(...usable.map(({ range }) => range.min));
-  const max = Math.max(...usable.map(({ range }) => range.max));
+  // One entry per frame group can exceed the engine's spread argument limit.
+  const min = usable.reduce(
+    (low, { range }) => Math.min(low, range.min),
+    Infinity
+  );
+  const max = usable.reduce(
+    (high, { range }) => Math.max(high, range.max),
+    -Infinity
+  );
   const fit = [...INTEGER_VALUE_RANGES].find(
     ([, held]) => min >= held.min && max <= held.max
   );
@@ -210,7 +238,8 @@ function integralBufferType(usable: UsableFormat[]): VolumeBufferConstructor {
  * The element type a volume allocated from instances of these formats holds.
  *
  * An instance whose tags give no finite range is left out of the union and
- * judged on its decoded values by the containment guard instead.
+ * judged on its decoded values by the containment guard instead. With none
+ * left, the volume holds Float32.
  */
 export function getVolumeBufferType(
   formats: PixelFormat[]
@@ -221,10 +250,7 @@ export function getVolumeBufferType(
       ? [{ format, range }]
       : [];
   });
-  if (usable.length === 0)
-    throw new Error(
-      'No instance declares Bits Stored and a finite modality rescale range'
-    );
+  if (usable.length === 0) return Float32Array;
 
   // vtk.js uploads only 8/16-bit integer and float32 buffers without converting the whole volume.
   return usable.some(({ format }) => !isIntegralRescale(format))

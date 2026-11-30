@@ -2,7 +2,7 @@
 import { computed, defineComponent, ref, toRefs, watch } from 'vue';
 import ItemGroup from '@/src/components/ItemGroup.vue';
 import { selectionEquals } from '@/src/utils/dataSelection';
-import { useDICOMStore } from '@/src/store/datasets-dicom';
+import { compareVolumeIds, useDICOMStore } from '@/src/store/datasets-dicom';
 import { useDatasetStore } from '@/src/store/datasets';
 import { useMultiSelection } from '@/src/composables/useMultiSelection';
 import PatientStudyVolumeBrowser from '@/src/components//PatientStudyVolumeBrowser.vue';
@@ -40,7 +40,7 @@ export default defineComponent({
           key: studyKey,
           title:
             info.StudyDescription || info.StudyDate || info.StudyInstanceUID,
-          volumeKeys: studyVolumes.get(studyKey)!.sort(),
+          volumeKeys: studyVolumes.get(studyKey)!.sort(compareVolumeIds),
         };
       });
     });

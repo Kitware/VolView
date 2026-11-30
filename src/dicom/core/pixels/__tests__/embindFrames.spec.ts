@@ -85,13 +85,15 @@ describe('embindFrameCodec', () => {
   it('interleaves components a JPEG-LS stream returns as planes', () => {
     const { Decoder } = decoderClass({
       info: info({ componentCount: 3, bitsPerSample: 16 }),
-      bytes: [1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6],
+      bytes: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
       interleaveMode: 0,
     });
 
     const { samples } = embindFrameCodec(Decoder, header(2))(new Uint8Array(3));
 
-    expect(Array.from(samples)).toEqual([1, 1, 3, 3, 5, 5, 2, 2, 4, 4, 6, 6]);
+    expect(Array.from(samples)).toEqual([
+      1, 2, 5, 6, 9, 10, 3, 4, 7, 8, 11, 12,
+    ]);
   });
 
   it('keeps samples a stream already interleaves', () => {

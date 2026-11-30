@@ -5,6 +5,7 @@ import { readGeometryFacts, readInstanceDetails } from '../instanceFacts';
 import {
   planDicomCollections,
   IRREGULAR_VOLUME_WARNING,
+  NONPARALLEL_SLICES_WARNING,
   REPEATED_POSITIONS_WARNING,
   UNREADABLE_FRAME_GEOMETRY_WARNING,
 } from '../planDicomCollections';
@@ -44,7 +45,7 @@ describe('multiframe geometry', () => {
     rootOnly.elements.push(
       sequence('00081140', [tags({ '00200037': '0\\1\\0\\0\\0\\1' })])
     );
-    expect(readGeometryFacts(rootOnly).orientation).toBeNull();
+    expect(readGeometryFacts(rootOnly).orientation).toBeUndefined();
   });
 
   it('plans shared-plane temporal frames as irregular, with a warning', () => {
@@ -69,6 +70,28 @@ describe('multiframe geometry', () => {
     expect(collection.warnings).toContain(UNREADABLE_FRAME_GEOMETRY_WARNING);
   });
 
+  it('plans an OCT whose frames carry no positions as one raster, without a warning', () => {
+    const metadata = enhanced(ctShared(), [groups([]), groups([])], {
+      '00080060': 'OPT',
+    });
+    const collection = collectionOf(metadata);
+    expect(collection.reconstruction).toEqual({ kind: 'regular' });
+    expect(collection.warnings).toEqual([]);
+  });
+
+  it('keeps the frame geometry warning for an OCT whose frames are no one stack', () => {
+    const metadata = enhanced(
+      ctShared(),
+      [1, 2].map((index) =>
+        groups([sequence('00209111', [tags({ '00209056': String(index) })])])
+      ),
+      { '00080060': 'OPT' }
+    );
+    expect(collectionOf(metadata).warnings).toContain(
+      UNREADABLE_FRAME_GEOMETRY_WARNING
+    );
+  });
+
   it.each([
     [[0, 1, 3], 'uneven-slice-spacing', IRREGULAR_VOLUME_WARNING],
     [[0, 0, 2], 'repeated-position', REPEATED_POSITIONS_WARNING],
@@ -85,6 +108,34 @@ describe('multiframe geometry', () => {
         reason,
       });
       expect(collection.warnings).toContain(warning);
+    }
+  );
+
+  // Within the orientation tolerance, 0.01 rad leans a 100mm frame by a mm.
+  it.each([
+    [0.0005, []],
+    [0.01, [NONPARALLEL_SLICES_WARNING]],
+    [0.1, [UNREADABLE_FRAME_GEOMETRY_WARNING]],
+  ])(
+    'warns once about a frame tilted %s rad off the first',
+    (tilt, warnings) => {
+      const leaning = positioned('0\\0\\2');
+      leaning.elements.push(
+        sequence('00209116', [
+          tags({
+            '00200037': `-1\\0\\0\\0\\${Math.cos(tilt)}\\${Math.sin(tilt)}`,
+          }),
+        ])
+      );
+      const metadata = enhanced(
+        ctShared(),
+        [positioned('0\\0\\0'), positioned('0\\0\\1'), leaning],
+        { '00280010': '256', '00280011': '256' }
+      );
+
+      const collection = collectionOf(metadata);
+
+      expect(collection.warnings).toEqual(warnings);
     }
   );
 

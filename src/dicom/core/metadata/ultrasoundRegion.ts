@@ -13,10 +13,10 @@ import { Tags } from './dicomTags';
 const US_UNIT_CENTIMETERS = 3;
 
 // Returns the multiplier that converts a physical-delta value in the given
-// unit to millimetres, or null when the unit is not a spatial spacing.
-export const unitToMm = (code: number): number | null => {
+// unit to millimeters, or undefined when the unit is not a spatial spacing.
+export const unitToMm = (code: number): number | undefined => {
   if (code === US_UNIT_CENTIMETERS) return 10;
-  return null;
+  return undefined;
 };
 
 /** One item's spacing values, each NaN when absent or not a number. */

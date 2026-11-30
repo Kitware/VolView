@@ -42,14 +42,14 @@ const fixtureSlices = (groups: SliceGroup[]) =>
 const labels = (parts: SemanticPart[]) =>
   parts.map((part) => part.label).sort();
 
-const partLabelled = (parts: SemanticPart[], label: string | null) => {
+const partLabeled = (parts: SemanticPart[], label: string | undefined) => {
   const found = parts.find((part) => part.label === label);
-  if (!found) throw new Error(`no part labelled ${label}`);
+  if (!found) throw new Error(`no part labeled ${label}`);
   return found;
 };
 
 describe('splitOverlappingAcquisitions', () => {
-  it('passes a single acquisition through as one unlabelled part', () => {
+  it('passes a single acquisition through as one unlabeled part', () => {
     const members = stack('1', 0, 5);
 
     const parts = split(members);
@@ -57,10 +57,10 @@ describe('splitOverlappingAcquisitions', () => {
     expect(parts).toHaveLength(1);
     expect(parts[0]).toMatchObject({
       members,
-      label: null,
       repeatedPositions: false,
       unreadablePositions: false,
     });
+    expect(parts[0].label).toBeUndefined();
   });
 
   it('separates overlapping acquisitions merged into one series', () => {
@@ -79,10 +79,25 @@ describe('splitOverlappingAcquisitions', () => {
       'acquisition 2',
       'acquisition 3',
     ]);
-    expect(partLabelled(parts, 'acquisition 1').members).toEqual(acq1);
-    expect(partLabelled(parts, 'acquisition 2').members).toEqual(acq2);
-    expect(partLabelled(parts, 'acquisition 3').members).toEqual(acq3);
+    expect(partLabeled(parts, 'acquisition 1').members).toEqual(acq1);
+    expect(partLabeled(parts, 'acquisition 2').members).toEqual(acq2);
+    expect(partLabeled(parts, 'acquisition 3').members).toEqual(acq3);
     expect(parts.every((part) => !part.repeatedPositions)).toBe(true);
+  });
+
+  it('keeps passes that interleave into one even stack together', () => {
+    const merged = Array.from({ length: 40 }, (_, i) =>
+      slice(i * 3, { [Tags.AcquisitionNumber]: String((i % 2) + 1) })
+    );
+
+    const parts = split(merged);
+
+    expect(parts).toHaveLength(1);
+    expect(parts[0]).toMatchObject({
+      members: merged,
+      repeatedPositions: false,
+    });
+    expect(parts[0].label).toBeUndefined();
   });
 
   it('keeps acquisitions that follow one another together', () => {
@@ -101,7 +116,7 @@ describe('splitOverlappingAcquisitions', () => {
 
     expect(parts).toHaveLength(1);
     expect(parts[0].members).toEqual(merged);
-    expect(parts[0].label).toBeNull();
+    expect(parts[0].label).toBeUndefined();
     expect(parts[0].repeatedPositions).toBe(false);
   });
 
@@ -133,10 +148,10 @@ describe('splitOverlappingAcquisitions', () => {
     expect(parts).toHaveLength(1);
     expect(parts[0]).toMatchObject({
       members,
-      label: null,
       repeatedPositions: true,
       unreadablePositions: false,
     });
+    expect(parts[0].label).toBeUndefined();
   });
 
   it('does not fan out a counter stamped per slice over one repeated position', () => {
@@ -149,7 +164,7 @@ describe('splitOverlappingAcquisitions', () => {
     const parts = split(members);
 
     expect(parts).toHaveLength(1);
-    expect(parts[0].label).toBeNull();
+    expect(parts[0].label).toBeUndefined();
     expect(parts[0].repeatedPositions).toBe(true);
   });
 
@@ -186,7 +201,7 @@ describe('splitOverlappingAcquisitions', () => {
         `${rule} 2`,
         `${rule} mixed`,
       ]);
-      expect(partLabelled(parts, `${rule} mixed`).members).toEqual(remainder);
+      expect(partLabeled(parts, `${rule} mixed`).members).toEqual(remainder);
     }
   );
 
@@ -209,7 +224,7 @@ describe('splitOverlappingAcquisitions', () => {
     ]);
     contrasts.forEach((member, index) =>
       expect(
-        partLabelled(parts, `acquisition ${index + 3}, echo ${index + 1}`)
+        partLabeled(parts, `acquisition ${index + 3}, echo ${index + 1}`)
           .members
       ).toEqual([member])
     );
@@ -229,12 +244,20 @@ describe('splitOverlappingAcquisitions', () => {
     const parts = split([...volume, ...monitoring].sort(byPosition));
 
     expect(labels(parts)).toEqual(['acquisition 1', 'acquisition 2']);
-    expect(partLabelled(parts, 'acquisition 2').members).toHaveLength(20);
-    expect(partLabelled(parts, 'acquisition 2').repeatedPositions).toBe(true);
+    expect(partLabeled(parts, 'acquisition 2').members).toHaveLength(20);
+    expect(partLabeled(parts, 'acquisition 2').repeatedPositions).toBe(true);
   });
 
   it('separates scans that share a boundary slice', () => {
     const merged = [...stack('1', 0, 4), ...stack('2', 7.5, 4)].sort(
+      byPosition
+    );
+
+    expect(labels(split(merged))).toEqual(['acquisition 1', 'acquisition 2']);
+  });
+
+  it('separates scans whose shared boundary slice is printed a hair apart', () => {
+    const merged = [...stack('1', 0, 10), ...stack('2', 22.5 + 1e-9, 10)].sort(
       byPosition
     );
 
@@ -249,7 +272,7 @@ describe('splitOverlappingAcquisitions', () => {
 
   it('holds members whose position cannot be read in a part of their own', () => {
     const blind = makeFacts('uid-a', {
-      projectedPosition: null,
+      projectedPosition: undefined,
       acquisitionNumber: '1',
     });
     const first = stack('2', 0, 3);
@@ -262,15 +285,15 @@ describe('splitOverlappingAcquisitions', () => {
     expect(parts).toHaveLength(3);
     const unknown = parts.find((part) => part.unreadablePositions)!;
     expect(unknown.members).toEqual([blind]);
-    expect(partLabelled(parts, 'acquisition 2').members).toEqual(first);
-    expect(partLabelled(parts, 'acquisition 3').members).toEqual(second);
+    expect(partLabeled(parts, 'acquisition 2').members).toEqual(first);
+    expect(partLabeled(parts, 'acquisition 3').members).toEqual(second);
     expect(parts.filter((part) => part.unreadablePositions)).toEqual([unknown]);
   });
 
   it('keeps members whose positions are all unreadable in one part', () => {
     const blind = [
-      makeFacts('uid-a', { projectedPosition: null }),
-      makeFacts('uid-b', { projectedPosition: null }),
+      makeFacts('uid-a', { projectedPosition: undefined }),
+      makeFacts('uid-b', { projectedPosition: undefined }),
     ];
 
     const parts = split(blind);
@@ -305,7 +328,7 @@ describe('splitOverlappingAcquisitions temporal and echo axes', () => {
     expect(labels(parts)).toEqual(
       ['0', '1', '2', '3', '4', '5', '6', '7'].map((p) => `phase ${p}`)
     );
-    expect(partLabelled(parts, 'phase 3').members).toHaveLength(80);
+    expect(partLabeled(parts, 'phase 3').members).toHaveLength(80);
     expect(parts.every((part) => !part.repeatedPositions)).toBe(true);
   });
 
@@ -318,8 +341,8 @@ describe('splitOverlappingAcquisitions temporal and echo axes', () => {
   it('separates echoes with unequal slice counts', () => {
     const parts = split(fixtureSlices(dixonUnevenEchoes));
 
-    expect(partLabelled(parts, 'echo 1').members).toHaveLength(13);
-    expect(partLabelled(parts, 'echo 2').members).toHaveLength(12);
+    expect(partLabeled(parts, 'echo 1').members).toHaveLength(13);
+    expect(partLabeled(parts, 'echo 2').members).toHaveLength(12);
   });
 
   it('separates repeated diffusion positions by b-value', () => {
@@ -351,7 +374,7 @@ describe('splitOverlappingAcquisitions temporal and echo axes', () => {
       'b-value 800',
       'b-value unknown',
     ]);
-    expect(partLabelled(parts, 'b-value unknown').members).toEqual([untagged]);
+    expect(partLabeled(parts, 'b-value unknown').members).toEqual([untagged]);
   });
 
   it('still separates contrasts of a single plane', () => {
@@ -382,7 +405,7 @@ describe('splitOverlappingAcquisitions temporal and echo axes', () => {
     expect(labels(parts)).toEqual(
       ['1', '2', '3', '4', '5', '6', '7'].map((a) => `acquisition ${a}`)
     );
-    expect(partLabelled(parts, 'acquisition 1').members).toHaveLength(72);
+    expect(partLabeled(parts, 'acquisition 1').members).toHaveLength(72);
     expect(parts.every((part) => !part.repeatedPositions)).toBe(true);
   });
 
@@ -390,10 +413,10 @@ describe('splitOverlappingAcquisitions temporal and echo axes', () => {
     const parts = split(fixtureSlices(doubledAcquisition));
 
     expect(labels(parts)).toEqual(['acquisition 1', 'acquisition 2']);
-    expect(partLabelled(parts, 'acquisition 1').members).toHaveLength(74);
-    expect(partLabelled(parts, 'acquisition 1').repeatedPositions).toBe(false);
-    expect(partLabelled(parts, 'acquisition 2').members).toHaveLength(148);
-    expect(partLabelled(parts, 'acquisition 2').repeatedPositions).toBe(true);
+    expect(partLabeled(parts, 'acquisition 1').members).toHaveLength(74);
+    expect(partLabeled(parts, 'acquisition 1').repeatedPositions).toBe(false);
+    expect(partLabeled(parts, 'acquisition 2').members).toHaveLength(148);
+    expect(partLabeled(parts, 'acquisition 2').repeatedPositions).toBe(true);
   });
 
   it('recurses into each timepoint of a 4D multi-echo series', () => {

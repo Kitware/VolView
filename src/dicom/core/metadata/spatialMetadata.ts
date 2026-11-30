@@ -9,7 +9,7 @@ export function spacingOr1(raw: string | undefined) {
 }
 
 /** Column and row spacing; one value means square pixels, and each axis falls back alone. */
-export function readPixelSpacing(metadata: DicomDataset | null | undefined) {
+export function readPixelSpacing(metadata: DicomDataset | undefined) {
   const raw = trimDicomPadding(getFrameTag(metadata, '00280030') ?? '');
   const parts = raw.split('\\');
   if (parts.length < 2) return [spacingOr1(parts[0]), spacingOr1(parts[0])];

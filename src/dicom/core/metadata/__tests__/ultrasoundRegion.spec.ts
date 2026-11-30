@@ -79,9 +79,9 @@ describe('unitToMm', () => {
     expect(unitToMm(US_UNIT_CENTIMETERS)).toBe(10);
   });
 
-  it('returns null for non-spatial unit codes', () => {
+  it('returns undefined for non-spatial unit codes', () => {
     [0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12].forEach((code) => {
-      expect(unitToMm(code)).toBeNull();
+      expect(unitToMm(code)).toBeUndefined();
     });
   });
 });

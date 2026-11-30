@@ -4,7 +4,7 @@ const CONTENT_RANGE_REGEXP =
 type ContentRange =
   | { type: 'empty-range' }
   | { type: 'invalid-range' }
-  | { type: 'range'; start: number; end: number; length: number | null };
+  | { type: 'range'; start: number; end: number; length?: number };
 
 /** Parses a 206 response's Content-Range, where an unsatisfied `*` range is invalid. */
 export function parseContentRangeHeader(
@@ -17,9 +17,10 @@ export function parseContentRangeHeader(
 
   const start = parseInt(groups.start, 10);
   const end = parseInt(groups.end, 10);
-  const length = groups.length === '*' ? null : parseInt(groups.length, 10);
+  const length =
+    groups.length === '*' ? undefined : parseInt(groups.length, 10);
 
-  if (end < start || (length !== null && length <= end))
+  if (end < start || (length !== undefined && length <= end))
     return { type: 'invalid-range' };
 
   return { type: 'range', start, end, length };

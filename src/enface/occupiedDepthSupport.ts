@@ -19,7 +19,7 @@ function measurementMetadata(instance: Instance) {
   const { region } = regions;
   const xFactor = unitToMm(region.physicalUnitsXDirection);
   const yFactor = unitToMm(region.physicalUnitsYDirection);
-  if (xFactor === null || yFactor === null) return tags;
+  if (xFactor === undefined || yFactor === undefined) return tags;
   const spacing = [
     region.physicalDeltaY * yFactor,
     region.physicalDeltaX * xFactor,

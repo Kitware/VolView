@@ -8,17 +8,21 @@ import { Tags } from '@/src/dicom/core/metadata/dicomTags';
 import { readUltrasoundRegions } from '@/src/dicom/core/metadata/ultrasoundRegion';
 import type { DataSource } from '@/src/io/import/dataSource';
 import { fileToDataSource } from '@/src/io/import/dataSource';
-import handleDicom from '@/src/io/import/processors/handleDicom';
+import handleDicom, {
+  dicomHandler,
+} from '@/src/io/import/processors/handleDicom';
 import { FILE_EXT_TO_MIME } from '@/src/io/mimeTypes';
 import { Skip } from '@/src/utils/evaluateChain';
-import { useMessageStore } from '@/src/store/messages';
 import {
   part10File,
   rawElement,
   stripFileMeta,
   stripPreamble,
 } from '@/tests/specs/syntheticDicom';
+import { concatBytes } from '@/src/dicom/core/utils';
 import { syntheticSlice, withoutPixelData } from '@/tests/dicomSourceFixtures';
+import { nativePixelDicom } from '@/tests/nativePixelDicom';
+import { UNREADABLE_PIXEL_MEASURES } from '@/tests/specs/dicomElementFixtures';
 import { StopSignal } from '@/src/core/streaming/cachedStreamFetcher';
 import type { Fetcher } from '@/src/core/streaming/types';
 
@@ -27,7 +31,7 @@ const dicomFile = (bytes: Uint8Array, name = 'slice.dcm') =>
 
 /** A fetcher over bytes held in memory. */
 const bytesFetcher = (bytes: Uint8Array) => {
-  let abortController: AbortController | null = null;
+  let abortController: AbortController | undefined;
 
   const fetcher: Fetcher = {
     connect: async () => {
@@ -89,6 +93,15 @@ const instanceOf = (result: unknown) => {
 // Synthetic slices carry no private elements, so the instance keeps them all.
 const headerOf = readDicomDataset;
 
+/** A handler that records each notice it gives as [title, details]. */
+const noticing = () => {
+  const notices: [string, string][] = [];
+  const handle = dicomHandler((title, details) => {
+    notices.push([title, details]);
+  });
+  return { handle, notices };
+};
+
 describe('handleDicom', () => {
   beforeEach(() => {
     setActivePinia(createPinia());
@@ -110,32 +123,73 @@ describe('handleDicom', () => {
     'reads a $kind source that has no preamble without comment',
     async ({ source }) => {
       const bytes = syntheticSlice({ patientName: 'DOE^JOHN' });
+      const { handle, notices } = noticing();
 
       const { instance } = instanceOf(
-        await handleDicom(source(stripPreamble(bytes), 'bare.dcm'))
+        await handle(source(stripPreamble(bytes), 'bare.dcm'))
       );
 
       expect(instance.dataset).toEqual(headerOf(bytes));
-      expect(useMessageStore().messages).toHaveLength(0);
+      expect(notices).toEqual([]);
     }
   );
 
-  it('reads a bare data set and says once that its syntax was assumed', async () => {
+  it('reads a bare data set without a notification', async () => {
     const bytes = syntheticSlice({ patientName: 'DOE^JOHN' });
-    const bare = stripFileMeta(bytes);
+    const { handle, notices } = noticing();
 
-    const first = instanceOf(await handleDicom(fileSource(bare, 'first.dcm')));
-    const second = instanceOf(
-      await handleDicom(fileSource(bare, 'second.dcm'))
+    const { instance } = instanceOf(
+      await handle(fileSource(stripFileMeta(bytes), 'bare.dcm'))
     );
 
-    expect(first.instance.dataset).toEqual(headerOf(bytes));
-    expect(second.instance.dataset).toEqual(headerOf(bytes));
-    const { messages } = useMessageStore();
-    expect(messages).toHaveLength(1);
-    expect(messages[0].title).toContain('no file meta information');
-    expect(messages[0].options.details).toContain('first.dcm');
-    expect(messages[0].options.details).toContain('Explicit VR Little Endian');
+    expect(instance.dataset).toEqual(headerOf(bytes));
+    expect(notices).toEqual([]);
+  });
+
+  it('says once that an element could not be read', async () => {
+    const bytes = syntheticSlice({
+      extraElements: [UNREADABLE_PIXEL_MEASURES],
+    });
+    const { handle, notices } = noticing();
+
+    instanceOf(await handle(fileSource(bytes, 'first.dcm')));
+    instanceOf(await handle(fileSource(bytes, 'second.dcm')));
+
+    expect(notices).toHaveLength(1);
+    const [[title, details]] = notices;
+    expect(title).toBe('A DICOM element could not be read');
+    expect(details).toContain('first.dcm');
+    expect(details).toContain('(0028,9110)');
+  });
+
+  it.each([
+    {
+      shape: 'file meta that names the other VR form',
+      file: () =>
+        part10File(
+          '1.2.840.10008.5.1.4.1.1.4',
+          '1.2.826.0.1.3680043.10.998.3',
+          '1.2.840.10008.1.2.1',
+          stripFileMeta(syntheticSlice({ implicitVr: true }))
+        ),
+    },
+    {
+      shape: 'a DICM prefix and no file meta',
+      file: () =>
+        concatBytes([
+          new Uint8Array(128),
+          new TextEncoder().encode('DICM'),
+          stripFileMeta(syntheticSlice({ implicitVr: true })),
+        ]),
+    },
+  ])('reads a file with $shape without a notification', async ({ file }) => {
+    const expected = syntheticSlice({ implicitVr: true });
+    const { handle, notices } = noticing();
+
+    const { instance } = instanceOf(await handle(fileSource(file(), 'a.dcm')));
+
+    expect(instance.dataset).toEqual(headerOf(expected));
+    expect(notices).toEqual([]);
   });
 
   it('reads the same metadata from a file and from a uri', async () => {
@@ -187,16 +241,18 @@ describe('handleDicom', () => {
     async ({ source, kind }) => {
       const name = `rt-${kind}.dcm`;
       const bytes = withoutPixelData(syntheticSlice({ modality: 'RTSTRUCT' }));
+      const { handle, notices } = noticing();
 
-      const result = await handleDicom(source(bytes, name));
+      const result = await handle(source(bytes, name));
 
       expect(result).toEqual({
         type: 'ok',
         dataSource: expect.objectContaining({ type: kind }),
       });
-      const [warning] = useMessageStore().messages;
-      expect(warning.title).toContain('RTSTRUCT');
-      expect(warning.title).toContain(name);
+      expect(notices).toHaveLength(1);
+      const [[title]] = notices;
+      expect(title).toContain('RTSTRUCT');
+      expect(title).toContain(name);
     }
   );
 
@@ -208,36 +264,38 @@ describe('handleDicom', () => {
       rawElement(0x0008, 0x0060, 'CS', new TextEncoder().encode('SR'))
     );
 
+    const { handle, notices } = noticing();
+
     const results = [
-      await handleDicom(fileSource(report, 'report.dcm')),
-      await handleDicom(fileSource(report, 'second.dcm')),
+      await handle(fileSource(report, 'report.dcm')),
+      await handle(fileSource(report, 'second.dcm')),
     ];
 
     expect(results).toMatchObject([{ type: 'ok' }, { type: 'ok' }]);
-    const { messages } = useMessageStore();
-    expect(messages).toHaveLength(1);
-    expect(messages[0].title).toBe(
-      'DICOM file report.dcm holds no image (modality SR). It will be skipped.'
-    );
+    expect(notices.map(([title]) => title)).toEqual([
+      'DICOM file report.dcm holds no image (modality SR). It will be skipped.',
+    ]);
   });
 
   it('loads an RT Image, which holds a plain image', async () => {
     const bytes = syntheticSlice({ modality: 'RTIMAGE' });
+    const { handle, notices } = noticing();
 
-    const { instance } = instanceOf(await handleDicom(fileSource(bytes)));
+    const { instance } = instanceOf(await handle(fileSource(bytes)));
 
     expect(instance.dataset).toEqual(headerOf(bytes));
-    expect(instance.pixelData).not.toBeNull();
-    expect(useMessageStore().messages).toHaveLength(0);
+    expect(instance.pixelData).not.toBeUndefined();
+    expect(notices).toEqual([]);
   });
 
   it('does not skip a non-RT modality whose name starts with R', async () => {
     const bytes = syntheticSlice({ modality: 'RG' });
+    const { handle, notices } = noticing();
 
-    const { instance } = instanceOf(await handleDicom(fileSource(bytes)));
+    const { instance } = instanceOf(await handle(fileSource(bytes)));
 
     expect(getDatasetTag(instance.dataset, Tags.Modality)).toBe('RG');
-    expect(useMessageStore().messages).toHaveLength(0);
+    expect(notices).toEqual([]);
   });
 
   it('skips a file source that is not DICOM', async () => {
@@ -261,6 +319,49 @@ describe('handleDicom', () => {
     };
 
     expect(await handleDicom(source)).toBe(Skip);
+  });
+
+  it.each([
+    {
+      header: 'more frames than its Pixel Data holds',
+      bytes: () => nativePixelDicom({ frames: 3, heldRows: 2 }),
+      reason: /declares more frames than its Pixel Data holds/,
+    },
+    {
+      header: 'Rows of zero',
+      bytes: () => nativePixelDicom({ rows: 0 }),
+      reason: /Rows, Columns or Samples per Pixel/,
+    },
+    {
+      header: 'uncompressed samples deeper than Bits Allocated',
+      bytes: () => nativePixelDicom({ bitsStored: 20, highBit: 15 }),
+      reason: /Bits Stored 20/,
+    },
+  ])('names a file whose header has $header', async ({ bytes, reason }) => {
+    const refused = handleDicom(fileSource(bytes(), 'refused.dcm'));
+
+    await expect(refused).rejects.toThrow(/refused\.dcm/);
+    await expect(refused).rejects.toThrow(reason);
+  });
+
+  it('reads a single frame whose Pixel Data runs short', async () => {
+    const bytes = nativePixelDicom({ heldRows: 2 });
+
+    const { instance } = instanceOf(await handleDicom(fileSource(bytes)));
+
+    expect(instance.pixelData?.length).toBe(2 * 3 * 2);
+  });
+
+  it('reads an encapsulated file that declares no usable Bits Stored', async () => {
+    const bytes = nativePixelDicom({
+      transferSyntaxUid: '1.2.840.10008.1.2.4.90',
+      bitsStored: 0,
+      highBit: 0,
+    });
+
+    const { instance } = instanceOf(await handleDicom(fileSource(bytes)));
+
+    expect(getDatasetTag(instance.dataset, Tags.BitsStored)).toBe('0');
   });
 
   it.each(kinds)(

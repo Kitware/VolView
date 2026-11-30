@@ -19,3 +19,16 @@ export const mergingInstances = <T>(
   straight: instanceFor({ sop: 'sop-2', z: 0, orientation: tilt(0) }),
   tilted: instanceFor({ sop: 'sop-3', z: 1, orientation: tilt(0.02) }),
 });
+
+/**
+ * Planned together, the straight and near instances are one collection. The
+ * splitter agrees with the straight one but not the near one, and sorts first,
+ * so the bucket it seeds as the new reference leaves the near one behind.
+ */
+export const splittingInstances = <T>(
+  instanceFor: (slice: MergingSlice) => T
+) => ({
+  splitter: instanceFor({ sop: 'sop-1', z: 2, orientation: tilt(-0.005) }),
+  straight: instanceFor({ sop: 'sop-2', z: 0, orientation: tilt(0) }),
+  near: instanceFor({ sop: 'sop-3', z: 1, orientation: tilt(0.01) }),
+});

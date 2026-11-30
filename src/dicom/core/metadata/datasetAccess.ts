@@ -14,21 +14,23 @@ function getElementText({ values }: DicomElement) {
   }
 }
 
-export function getDatasetTag(
-  dataset: DicomDataset | null | undefined,
-  tag: string
-) {
+export function getDatasetTag(dataset: DicomDataset | undefined, tag: string) {
   const element = dataset?.elements.find((entry) => entry.tag === tag);
   return element ? getElementText(element) : undefined;
 }
 
-export const getDatasetModality = (dataset: DicomDataset | null | undefined) =>
-  trimDicomPadding(getDatasetTag(dataset, '00080060') ?? '') || null;
+/** The tag's text without DICOM padding; empty when absent. */
+export const getDatasetText = (
+  dataset: DicomDataset | undefined,
+  tag: string
+) => trimDicomPadding(getDatasetTag(dataset, tag) ?? '');
 
-export const getDatasetPhotometric = (
-  dataset: DicomDataset | null | undefined
-) => trimDicomPadding(getDatasetTag(dataset, '00280004') ?? '') || null;
+export const getDatasetModality = (dataset: DicomDataset | undefined) =>
+  getDatasetText(dataset, '00080060') || undefined;
+
+const getDatasetPhotometric = (dataset: DicomDataset | undefined) =>
+  getDatasetText(dataset, '00280004') || undefined;
 
 /** Low values display bright; decoders keep stored values and displays invert. */
-export const isMonochrome1 = (dataset: DicomDataset | null | undefined) =>
+export const isMonochrome1 = (dataset: DicomDataset | undefined) =>
   getDatasetPhotometric(dataset) === 'MONOCHROME1';

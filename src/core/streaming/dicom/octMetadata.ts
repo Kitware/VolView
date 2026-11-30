@@ -1,7 +1,9 @@
-import { getDatasetTag } from '@/src/dicom/core/metadata/datasetAccess';
+import {
+  getDatasetTag,
+  getDatasetText,
+} from '@/src/dicom/core/metadata/datasetAccess';
 import { sequenceItems } from '@/src/dicom/core/metadata/functionalGroups';
 import { Tags } from '@/src/dicom/core/metadata/dicomTags';
-import { trimDicomPadding } from '@/src/dicom/core/utils';
 import type { DicomDataset } from '@/src/dicom/core/metadata/dicomDataset';
 import { areEquals } from '@kitware/vtk.js/Common/Core/Math';
 import {
@@ -42,7 +44,7 @@ const EN_FACE_TAGS = [
 const firstItem = (data: DicomDataset | undefined, tag: string) =>
   data && sequenceItems(data, tag)[0];
 const stringValue = (data: DicomDataset | undefined, tag: string) =>
-  trimDicomPadding(getDatasetTag(data, tag) ?? '') || undefined;
+  getDatasetText(data, tag) || undefined;
 const vector = (value: string | undefined) => value?.split('\\').map(Number);
 
 function frameAttribute(

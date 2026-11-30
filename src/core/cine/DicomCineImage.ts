@@ -32,7 +32,7 @@ function pickPixelSpacing(header: CineHeader) {
   for (const r of header.regions) {
     const sx = unitToMm(r.physicalUnitsXDirection);
     const sy = unitToMm(r.physicalUnitsYDirection);
-    if (sx == null || sy == null) continue;
+    if (sx === undefined || sy === undefined) continue;
     const { physicalDeltaX: dx, physicalDeltaY: dy } = r;
     if (!dx || !dy || !Number.isFinite(dx) || !Number.isFinite(dy)) continue;
     return [Math.abs(dx) * sx, Math.abs(dy) * sy];
@@ -68,8 +68,8 @@ function encodeFrameToUri({ width, height, rgb }: DecodedFrame) {
 export default class DicomCineImage extends BaseProgressiveImage {
   public readonly header: CineHeader;
 
-  private readonly instance: Instance;
-  private frames: Promise<Uint8Array[]> | null = null;
+  private instance: Instance;
+  private frames?: Promise<Uint8Array[]>;
   private readonly reads = new AbortController();
   private readonly cache: FrameCache;
   private readonly inFlightFrames: Map<number, Promise<DecodedFrame>>;
@@ -79,7 +79,7 @@ export default class DicomCineImage extends BaseProgressiveImage {
   private readonly reported = new WeakSet<Error>();
 
   private readonly encodeThumbnail: (frame: DecodedFrame) => string | null;
-  private thumbnailPromise: Promise<string | null> | null = null;
+  private thumbnailPromise?: Promise<string | null>;
   private disposed = false;
 
   constructor(
@@ -153,20 +153,31 @@ export default class DicomCineImage extends BaseProgressiveImage {
   startLoad(): void {
     // Decode frame 0 so the canonical vtkImageData has valid scalars for
     // consumers that read it synchronously (thumbnail, getVtkImageData).
-    if (this.disposed) return;
+    if (this.disposed || this.status.value === 'complete') return;
     this.events.emit('loading', true);
-    this.getFrame(0)
-      .then((frame) => {
-        if (this.disposed) return;
-        copyDecodedFrameToRgb(frame, this.scalarBuffer);
-        this.vtkImageData.value.getPointData().getScalars().modified();
-        this.vtkImageData.value.modified();
-        this.events.emit('status', 'complete');
-        this.events.emit('loading', false);
-      })
-      .catch(() => {
-        // getFrame already routed the error through reportError.
-      });
+    this.getFrame(0).catch(() => {
+      // getFrame already routed the error through reportError.
+    });
+  }
+
+  private showFirstFrame(frame: DecodedFrame) {
+    copyDecodedFrameToRgb(frame, this.scalarBuffer);
+    this.vtkImageData.value.getPointData().getScalars().modified();
+    this.vtkImageData.value.modified();
+    this.events.emit('status', 'complete');
+    this.events.emit('loading', false);
+  }
+
+  getInstance() {
+    return this.instance;
+  }
+
+  /** Reads a clip that has not loaded from a copy of its instance. */
+  resupply(instance: Instance) {
+    if (this.status.value === 'complete') return;
+    this.instance = instance;
+    this.frames = undefined;
+    this.inFlightFrames.clear();
   }
 
   stopLoad(): void {
@@ -181,7 +192,7 @@ export default class DicomCineImage extends BaseProgressiveImage {
     this.events.all.clear();
     this.cache.clear();
     this.inFlightFrames.clear();
-    this.frames = null;
+    this.frames = undefined;
     this.vtkImageData.value.delete();
   }
 
@@ -203,7 +214,7 @@ export default class DicomCineImage extends BaseProgressiveImage {
     // A failed read is not cached, so a later call tries again.
     thumbnail.then((uri) => {
       if (uri === null && this.thumbnailPromise === thumbnail)
-        this.thumbnailPromise = null;
+        this.thumbnailPromise = undefined;
     });
     return thumbnail;
   }
@@ -239,6 +250,7 @@ export default class DicomCineImage extends BaseProgressiveImage {
     const inFlight = this.inFlightFrames.get(frameIndex);
     if (inFlight) return inFlight;
 
+    const { instance } = this;
     const decodePromise = (async () => {
       try {
         const decoded = await this.decode(frameIndex);
@@ -246,9 +258,13 @@ export default class DicomCineImage extends BaseProgressiveImage {
           throw new Error('DicomCineImage is disposed');
         }
         this.cache.set(frameIndex, decoded);
+        // Whichever read decodes the first frame completes the clip.
+        if (frameIndex === 0 && this.status.value !== 'complete')
+          this.showFirstFrame(decoded);
         return decoded;
       } catch (err) {
-        if (!this.disposed) {
+        // A copy supplied meanwhile is read instead.
+        if (!this.disposed && instance === this.instance) {
           this.reportError(err);
         }
         throw err;
@@ -276,15 +292,17 @@ export default class DicomCineImage extends BaseProgressiveImage {
 
   // A failed read is forgotten, so the next load reads again.
   private readFrames() {
-    this.frames ??= readCineFrames(
+    if (this.frames) return this.frames;
+    const frames = readCineFrames(
       this.instance,
       this.header,
       this.reads.signal
     ).catch((err) => {
-      this.frames = null;
+      if (this.frames === frames) this.frames = undefined;
       throw err;
     });
-    return this.frames;
+    this.frames = frames;
+    return frames;
   }
 
   private async decode(frameIndex: number) {

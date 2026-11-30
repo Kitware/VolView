@@ -16,7 +16,7 @@ describe('single-value PixelSpacing display compatibility', () => {
     const dataset = spacingDataset(raw);
 
     expect(readPixelSpacing(dataset)).toEqual([value, value]);
-    expect(readGeometryFacts(dataset).pixelSpacing).toBeNull();
+    expect(readGeometryFacts(dataset).pixelSpacing).toBeUndefined();
     expect(getDatasetTag(dataset, '00280030')).toBe(raw);
   });
 

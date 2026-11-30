@@ -167,6 +167,24 @@ describe('saved archive member leaves', () => {
       });
     }
   );
+
+  it('keeps a member of a saved volume tied to that volume', async () => {
+    const zip = new JSZip();
+    zip.file('slice.dcm', 'slice');
+    const member = await extractedMember({
+      type: 'file',
+      file: new File([await zip.generateAsync({ type: 'blob' })], 'a.zip'),
+      fileType: 'application/zip',
+      stateFileLeaf: {
+        stateID: 'saved',
+        archivePaths: ['slice.dcm'],
+        savedVolume: true,
+      },
+    });
+    expect(findStateFileLeaves(member)).toEqual([
+      { stateID: 'saved', savedVolume: true },
+    ]);
+  });
 });
 
 it('downloads a saved source archive once and reuses extracted members', async () => {

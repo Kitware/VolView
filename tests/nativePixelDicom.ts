@@ -66,10 +66,10 @@ function valueBytes(element: DataElement, encoding: Encoding): Uint8Array {
   const { vr, value } = element;
   if (typeof value === 'string') {
     const pad = vr === 'UI' ? '\0' : ' ';
-    return enc.encode(value.length % 2 ? value + pad : value);
+    return enc.encode(value.length % 2 === 1 ? value + pad : value);
   }
   if (value instanceof Uint8Array)
-    return value.length % 2 ? combine(value, new Uint8Array(1)) : value;
+    return value.length % 2 === 1 ? combine(value, new Uint8Array(1)) : value;
   if (vr === 'SQ')
     return combine(
       ...(value as DataElement[][]).map((item) => {
@@ -112,6 +112,8 @@ export type NativePixelOptions = {
   modality?: string;
   rows?: number;
   columns?: number;
+  /** Rows the last frame's Pixel Data holds, fewer than Rows to cut it short. */
+  heldRows?: number;
   /** Written as Number of Frames when given. */
   frames?: number;
   samplesPerPixel?: number;
@@ -121,6 +123,8 @@ export type NativePixelOptions = {
   bitsStored?: number;
   highBit?: number;
   pixelRepresentation?: number;
+  /** OB for 8 bit words and OW otherwise when left out. */
+  pixelDataVr?: 'OB' | 'OW';
   /** Stored words in file order, unsigned, frames one after another. */
   words?: ArrayLike<number>;
   rescale?: readonly [slope: number, intercept: number];
@@ -171,6 +175,7 @@ export function nativePixelDicom(options: NativePixelOptions = {}) {
     modality = 'CT',
     rows = 5,
     columns = 3,
+    heldRows,
     frames,
     samplesPerPixel = 1,
     photometric = samplesPerPixel === 3 ? 'RGB' : 'MONOCHROME2',
@@ -179,6 +184,7 @@ export function nativePixelDicom(options: NativePixelOptions = {}) {
     bitsStored = bitsAllocated,
     highBit = bitsStored - 1,
     pixelRepresentation = 0,
+    pixelDataVr = bitsAllocated === 8 ? 'OB' : 'OW',
     rescale,
     frameRescales,
     extra = [],
@@ -187,7 +193,9 @@ export function nativePixelDicom(options: NativePixelOptions = {}) {
   } = options;
   // 4:2:2 stores two bytes per pixel, whatever Samples per Pixel says.
   const storedSamples = photometric.endsWith('_422') ? 2 : samplesPerPixel;
-  const count = rows * columns * storedSamples * (frames ?? 1);
+  const frameSamples = columns * storedSamples;
+  const count =
+    frameSamples * (rows * ((frames ?? 1) - 1) + (heldRows ?? rows));
   const words = options.words ?? patternWords(count, bitsAllocated, instance);
   if (words.length !== count)
     throw new Error(`Expected ${count} stored words, got ${words.length}`);
@@ -220,7 +228,7 @@ export function nativePixelDicom(options: NativePixelOptions = {}) {
     { tag: 0x00280101, vr: 'US', value: [bitsStored] },
     { tag: 0x00280102, vr: 'US', value: [highBit] },
     { tag: 0x00280103, vr: 'US', value: [pixelRepresentation] },
-    { tag: 0x7fe00010, vr: bitsAllocated === 8 ? 'OB' : 'OW', value: pixels },
+    { tag: 0x7fe00010, vr: pixelDataVr, value: pixels },
     ...extra,
   ];
   if (frames !== undefined)

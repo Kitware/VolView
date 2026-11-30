@@ -10,7 +10,7 @@ import {
   importDataSources,
 } from '@/src/io/import/importDataSources';
 import { useDICOMStore } from '@/src/store/datasets-dicom';
-import { useMessageStore } from '@/src/store/messages';
+import { useMessageStore, type ErrorOptions } from '@/src/store/messages';
 import { useDicomMetaStore } from '@/src/store/dicom-web/dicom-meta-store';
 import {
   searchForStudies,
@@ -77,22 +77,39 @@ const importSettled = (results: PromiseSettledResult<Instance[]>[]) => {
     });
 };
 
+const addError = (title: string, options: ErrorOptions) => {
+  useMessageStore().addError(title, options);
+};
+
 /**
- * The volume to show from a series download. Files that failed beside a
- * loaded volume are reported without hiding it.
+ * The volume to show from a series download, or undefined when every file was
+ * skipped. Files that failed beside a loaded volume are reported without
+ * hiding it.
  */
-function primaryVolumeResult(results: ImportDataSourcesResult[]) {
+function primaryVolumeResult(
+  results: ImportDataSourcesResult[],
+  reportError: typeof addError
+) {
   const failures = results.filter((result) => result.type === 'error');
   const selectable = results.filter(isVolumeResult);
-  if (selectable.length === 0)
+  if (selectable.length === 0) {
+    // The import tells the user once per session why such files are skipped.
+    if (results.every((result) => result.type === 'ok')) return undefined;
     throw (
       failures[0]?.error ??
       new Error('The series contains no supported image data')
     );
+  }
   // One notice for the series, however many of its files failed.
+  const failedFiles = failures.reduce(
+    (count, { dataSource }) =>
+      count +
+      (dataSource.type === 'collection' ? dataSource.sources.length : 1),
+    0
+  );
   if (failures.length > 0)
-    useMessageStore().addError(
-      `${failures.length} of the DICOM series' files failed to load; the volume may be incomplete`,
+    reportError(
+      `${failedFiles} of the DICOM series' files failed to load; the volume may be incomplete`,
       {
         error: failures[0].error,
         details: failures.map(({ error }) => error.message).join('\n'),
@@ -205,7 +222,8 @@ export const useDicomWebStore = defineStore('dicom-web', () => {
   const downloadVolume = async (
     volumeKey: string,
     retrieve = fetchSeries,
-    importSources = importDataSources
+    importSources = importDataSources,
+    reportError = addError
   ) => {
     const dicoms = useDicomMetaStore();
 
@@ -223,6 +241,14 @@ export const useDicomWebStore = defineStore('dicom-web', () => {
         ...volumes.value[volumeKey],
         loaded,
         total,
+      };
+    };
+
+    const failed = () => {
+      volumes.value[volumeKey] = {
+        ...volumes.value[volumeKey],
+        state: 'Error',
+        loaded: 0,
       };
     };
 
@@ -250,7 +276,11 @@ export const useDicomWebStore = defineStore('dicom-web', () => {
       if (results.length === 0) {
         throw new Error('Did not receive a load result');
       }
-      const primaryResult = primaryVolumeResult(results);
+      const primaryResult = primaryVolumeResult(results, reportError);
+      if (!primaryResult) {
+        failed();
+        return;
+      }
       const selection = convertSuccessResultToDataSelection(primaryResult);
       useViewStore().setDataForAllViews(selection);
       volumes.value[volumeKey] = {
@@ -258,13 +288,8 @@ export const useDicomWebStore = defineStore('dicom-web', () => {
         state: 'Done',
       };
     } catch (error) {
-      const messageStore = useMessageStore();
-      messageStore.addError('Failed to load DICOM', { error: error as Error });
-      volumes.value[volumeKey] = {
-        ...volumes.value[volumeKey],
-        state: 'Error',
-        loaded: 0,
-      };
+      reportError('Failed to load DICOM', { error: error as Error });
+      failed();
     }
   };
 
@@ -346,14 +371,9 @@ export const useDicomWebStore = defineStore('dicom-web', () => {
       loadedDicoms.volumeInfo[loadedVolumeKey]?.SeriesInstanceUID ?? ''
     );
 
+    // Downloading a split series again restores a deleted volume beside its siblings.
     after(() => {
       if (!seriesInstanceUID || !(seriesInstanceUID in volumes.value)) return;
-      // A split series loads as several volumes with one Series Instance UID;
-      // only mark the series remote when the last of them is deleted.
-      const stillLoaded = Object.values(loadedDicoms.volumeInfo).some(
-        (info) => trimDicomPadding(info.SeriesInstanceUID) === seriesInstanceUID
-      );
-      if (stillLoaded) return;
       volumes.value[seriesInstanceUID] = {
         ...volumes.value[seriesInstanceUID],
         state: 'Remote',

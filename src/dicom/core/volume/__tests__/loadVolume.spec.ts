@@ -144,7 +144,13 @@ describe('loadVolume', () => {
         undefined,
       ],
     ]);
-    expect(sliceValues(volume)).toEqual([null, null, 2, null, 4]);
+    expect(sliceValues(volume)).toEqual([
+      undefined,
+      undefined,
+      2,
+      undefined,
+      4,
+    ]);
   });
 
   it('fails a whole instance of 250000 frames as one failure', async () => {
@@ -195,7 +201,7 @@ describe('loadVolume', () => {
         ),
       }),
     });
-    expect(sliceValues(volume)).toEqual([0, null, 2]);
+    expect(sliceValues(volume)).toEqual([0, undefined, 2]);
   });
 
   it('fails a slice whose decoded values the volume buffer cannot hold', async () => {
@@ -220,7 +226,7 @@ describe('loadVolume', () => {
         ),
       }),
     });
-    expect(sliceValues(volume)).toEqual([0, null, 2]);
+    expect(sliceValues(volume)).toEqual([0, undefined, 2]);
   });
 
   it('reorders reads around a focus that moves while a slice decodes', async () => {
@@ -247,6 +253,30 @@ describe('loadVolume', () => {
 
     expect(reads).toEqual([4, 0, 7, 3, 5, 1, 6, 8, 2]);
     expect(decoded).toEqual(reads);
+  });
+
+  it('decodes the slice read ahead nearest a focus that moved while a slice decoded', async () => {
+    const decoded: number[] = [];
+    const decode = valueDecoder(decoded);
+    const { volume, readStarted } = recordedStack(9);
+    // Slice 4 decodes until 0 and 8 are read and a fourth read begins.
+    const ahead = readStarted(4);
+    const decoder: WholeInstanceDecode = async (request, signal) => {
+      const image = await decode(request, signal);
+      if (decoded.length === 1) await ahead;
+      return image;
+    };
+    let focus = 4;
+
+    const loading = loadAll(volume, runtimeWith(decoder), {
+      focus: () => focus,
+      readConcurrency: 3,
+    });
+    await ahead;
+    focus = 7;
+    await loading;
+
+    expect(decoded.slice(0, 2)).toEqual([4, 8]);
   });
 
   it('reads ahead of a busy decoder, holding at most readConcurrency undecoded', async () => {
@@ -324,7 +354,7 @@ describe('loadVolume', () => {
     ).toEqual([
       [1, 'File pixel-1 (member 1) could not be read: connection reset', reset],
     ]);
-    expect(sliceValues(volume)).toEqual([0, null, 2]);
+    expect(sliceValues(volume)).toEqual([0, undefined, 2]);
   });
 
   it('stops reading and yields nothing more once aborted', async () => {
@@ -348,10 +378,10 @@ describe('loadVolume', () => {
 
     expect(first.value).toMatchObject({ slot: 1 });
     expect(await updates.next()).toEqual({ done: true, value: undefined });
-    expect(await below.cancelled).toBe(reason);
-    expect(await above.cancelled).toBe(reason);
+    expect(await below.canceled).toBe(reason);
+    expect(await above.canceled).toBe(reason);
     expect(decoded).toEqual([1]);
-    expect(sliceValues(volume)).toEqual([null, 1, null]);
+    expect(sliceValues(volume)).toEqual([undefined, 1, undefined]);
   });
 
   it('keeps decoding while the consumer waits, marking slices loaded only as they are yielded', async () => {
@@ -376,7 +406,13 @@ describe('loadVolume', () => {
     expect(decoded.slice(0, 4).map((slice) => volume.data[slice * 16])).toEqual(
       decoded.slice(0, 4)
     );
-    expect(sliceValues(volume)).toEqual([null, null, 2, null, null]);
+    expect(sliceValues(volume)).toEqual([
+      undefined,
+      undefined,
+      2,
+      undefined,
+      undefined,
+    ]);
     const rest: VolumeUpdate[] = [];
     for (
       let next = await updates.next();
@@ -408,7 +444,7 @@ describe('loadVolume', () => {
 
     expect(updates).toEqual([]);
     expect(volume.data.every((sample) => sample === 0)).toBe(true);
-    expect(sliceValues(volume)).toEqual([null, null, null]);
+    expect(sliceValues(volume)).toEqual([undefined, undefined, undefined]);
   });
 
   it('ends and stops the codec worker when the runtime is disposed mid-decode', async () => {
@@ -431,7 +467,7 @@ describe('loadVolume', () => {
     runtimes.push(runtime);
     const encapsulated = [0, 1].map((z) => ({
       ...pixelSlice(z, { tags: { [Tags.BitsAllocated]: '16' } }),
-      pixelData: { offset: 0, valueOffset: 0, length: null, vr: 'OB' },
+      pixelData: { offset: 0, valueOffset: 0, vr: 'OB' },
     }));
 
     const loading = loadAll(allocated(encapsulated), runtime);
@@ -451,7 +487,7 @@ describe('loadVolume', () => {
     await loadAll(sparse, runtime);
 
     const grown = allocated([first, middle, last], sparse);
-    expect(sliceValues(grown)).toEqual([0, null, 2]);
+    expect(sliceValues(grown)).toEqual([0, undefined, 2]);
     decoded.length = 0;
     await loadAll(grown, runtime);
     expect(decoded).toEqual([1]);
@@ -471,6 +507,6 @@ describe('loadVolume', () => {
     const grown = allocated([first, signed, last], unsigned);
 
     expect(grown.data).toBeInstanceOf(Float32Array);
-    expect(sliceValues(grown)).toEqual([null, null, null]);
+    expect(sliceValues(grown)).toEqual([undefined, undefined, undefined]);
   });
 });

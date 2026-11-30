@@ -23,10 +23,11 @@ export function applyUltrasoundSpacing(
   // All-or-nothing: if either axis lacks a spatial unit (e.g. one axis is
   // cm and the other is seconds, or unitless) the metadata can't be trusted
   // as a 2D physical spacing, so leave the default 1mm fallback in place.
-  if (xFactor === null || yFactor === null) return unchanged;
+  if (xFactor === undefined || yFactor === undefined) return unchanged;
 
-  const spacingX = region.physicalDeltaX * xFactor;
-  const spacingY = region.physicalDeltaY * yFactor;
+  // A delta's sign does not mirror the image, as in the cine path.
+  const spacingX = Math.abs(region.physicalDeltaX * xFactor);
+  const spacingY = Math.abs(region.physicalDeltaY * yFactor);
   if (!isUsableSpacing(spacingX) || !isUsableSpacing(spacingY))
     return {
       spacing,

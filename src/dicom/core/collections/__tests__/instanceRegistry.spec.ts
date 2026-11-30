@@ -8,7 +8,11 @@ import {
   forgetCollection,
   registerInstances,
 } from '../instanceRegistry';
-import { mergingInstances, tilt } from '@/tests/dicomOrientationFixtures';
+import {
+  mergingInstances,
+  splittingInstances,
+  tilt,
+} from '@/tests/dicomOrientationFixtures';
 import {
   OTHER_SERIES_UID,
   SERIES_UID,
@@ -54,11 +58,35 @@ describe('pure instance registry', () => {
     const [update] = lastUpdates([[c, a, b]]);
 
     expect(update.members).toEqual([a, b, c]);
-    expect(update.provenance).toEqual([a, b, c]);
     expect(update.collection.members.map((m) => m.sopInstanceUid)).toEqual(
       sopsOf(update.members)
     );
     expect(update.id.startsWith(SERIES_UID)).toBe(true);
+  });
+
+  it('keeps every saved volume apart once separating two lets others meet', () => {
+    const stack = (name: string, tags: Record<string, string>, zs: number[]) =>
+      zs.map((z) => slice({ sop: `${name}-${z}`, z, tags }));
+    const saved = [
+      stack('x', { [Tags.AcquisitionNumber]: '1' }, [0, 1, 2]),
+      stack('y', { [Tags.AcquisitionNumber]: '2' }, [3, 4, 5]),
+      stack(
+        'm1',
+        { [Tags.AcquisitionNumber]: '3', [Tags.SliceThickness]: '1' },
+        [0, 1, 2]
+      ),
+      stack(
+        'm2',
+        { [Tags.AcquisitionNumber]: '3', [Tags.SliceThickness]: '2' },
+        [3, 4, 5]
+      ),
+    ];
+
+    const { updates } = registerInstances(emptyRegistry, saved.flat(), saved);
+
+    expect(updates.map(({ members }) => sopsOf(members)).sort()).toEqual(
+      saved.map(sopsOf).sort()
+    );
   });
 
   // Anonymizers and phantom protocols can reuse one series' UIDs in another study.
@@ -102,16 +130,17 @@ describe('pure instance registry', () => {
     expect(batched[0].members).toEqual(slices);
   });
 
-  it('keeps the first registration of a SOP Instance UID and reports the re-supply', () => {
+  it('takes an identical copy of a registered SOP Instance UID as its member', () => {
     const original = slice({ sop: 'same', z: 0 });
     const resupplied = slice({ sop: 'same', z: 0 });
 
     const [first, second] = registerAll([[original], [resupplied]]);
 
     expect(second.updates[0].id).toBe(first.updates[0].id);
+    expect(second.updates[0].unchanged).toBe(true);
     expect(second.updates[0].members).toHaveLength(1);
-    expect(second.updates[0].members[0]).toBe(original);
-    expect(second.updates[0].provenance[0]).toBe(resupplied);
+    expect(second.updates[0].members[0]).toBe(resupplied);
+    expect(second.conflictingInstanceUids).toEqual([]);
   });
 
   it('reports a conflicting copy under a registered UID and keeps the first', () => {
@@ -122,7 +151,6 @@ describe('pure instance registry', () => {
 
     expect(second.conflictingInstanceUids).toEqual(['same']);
     expect(second.updates[0].members[0]).toBe(original);
-    expect(second.updates[0].provenance[0]).toBe(original);
   });
 
   it('identifies instances without a UID by object', () => {
@@ -140,12 +168,13 @@ describe('pure instance registry', () => {
     { sop: '1.2.3\0\0', series: SERIES_UID },
     { sop: 'a', series: '   ' },
   ])('recognizes a copy of the padded identity %j', (identity) => {
-    const original = slice(identity);
+    const copy = slice(identity);
 
-    const [update] = lastUpdates([[original], [slice(identity)]]);
+    const [update] = lastUpdates([[slice(identity)], [copy]]);
 
     expect(update.members).toHaveLength(1);
-    expect(update.members[0]).toBe(original);
+    expect(update.members[0]).toBe(copy);
+    expect(update.unchanged).toBe(true);
   });
 
   it.each([
@@ -172,7 +201,6 @@ describe('pure instance registry', () => {
     );
     const again = registerInstances(after.state, [clips[1], clips[0]]);
 
-    expect(after.removed).toEqual([]);
     expect(
       again.updates.map(({ id, members, unchanged }) => [
         id,
@@ -227,46 +255,126 @@ describe('pure instance registry', () => {
     );
   });
 
-  it('reports the id a replan dissolves when two collections merge', () => {
+  it.each([
+    ['one plane', [0, 0]],
+    ['two planes', [0, 1]],
+  ])('plans single-frame SEG objects on %s apart', (_name, zs) => {
+    const segs = zs.map((z, index) =>
+      slice({ sop: `seg-${index}`, z, modality: 'SEG' })
+    );
+
+    const updates = lastUpdates([segs]);
+
+    expect(updates.map((update) => sopsOf(update.members)).sort()).toEqual([
+      ['seg-0'],
+      ['seg-1'],
+    ]);
+  });
+
+  it('keeps loaded collections apart when a bridging instance would merge them', () => {
     const { between, straight, tilted } = mergingInstances(slice);
 
     const [first, second] = registerAll([[straight, tilted], [between]]);
 
     expect(first.updates).toHaveLength(2);
     expect(second.updates).toHaveLength(1);
-    expect(second.updates[0].members).toEqual([straight, tilted, between]);
-    expect(second.removed).toEqual(
-      first.updates
-        .map((update) => update.id)
-        .filter((id) => id !== second.updates[0].id)
+    expect(second.updates[0].members).toEqual([between]);
+    expect(first.updates.map((update) => update.id)).not.toContain(
+      second.updates[0].id
     );
   });
 
-  it('reports a collection that lost members without gaining an instance', () => {
-    const straight = slice({ sop: 'sop-2', z: 0, orientation: tilt(0) });
-    const near = slice({ sop: 'sop-3', z: 1, orientation: tilt(0.01) });
-    // Agrees with the straight instance but not with the near one, so the
-    // bucket it seeds as the new reference leaves the near one behind.
-    const splitter = slice({ sop: 'sop-1', z: 2, orientation: tilt(-0.005) });
+  it('keeps a loaded collection whole when a later instance would split it', () => {
+    const { splitter, straight, near } = splittingInstances(slice);
 
-    const [first, second] = registerAll([[straight, near], [splitter]]);
+    const [first, split, again] = registerAll([
+      [straight, near],
+      [splitter],
+      [straight, near, splitter],
+    ]);
 
-    expect(first.updates).toHaveLength(1);
-    const orphaned = second.updates.find(
-      (update) => !update.members.includes(splitter)
-    )!;
-    expect(sopsOf(orphaned.members)).toEqual(['sop-3']);
-    expect(second.removed).toEqual([first.updates[0].id]);
+    const [loaded] = first.updates;
+    expect(
+      split.updates.map(({ members, unchanged, collection }) => [
+        members,
+        unchanged,
+        collection.warnings,
+      ])
+    ).toEqual([
+      [[straight, near], true, [expect.stringMatching(/later files of its/)]],
+      [[splitter], false, []],
+    ]);
+    const [kept, opened] = split.updates;
+    expect(kept.id).toBe(loaded.id);
+    expect(opened.id).not.toBe(loaded.id);
+    expect(
+      again.updates.map(({ id, members, unchanged }) => [
+        id,
+        members,
+        unchanged,
+      ])
+    ).toEqual([
+      [loaded.id, [straight, near], true],
+      [opened.id, [splitter], true],
+    ]);
   });
 
-  it('keeps the members a replan moved when the dissolved id is forgotten', () => {
-    const { between, straight, tilted } = mergingInstances(slice);
+  it('grows a collection of the series that a kept collection does not involve', () => {
+    const { splitter, straight, near } = splittingInstances(slice);
+    const scout = (z: number) => slice({ sop: `scout-${z}`, rows: '8', z });
+    const [first, second, third] = registerAll([
+      [straight, near, scout(0)],
+      [splitter, scout(1)],
+      [scout(2)],
+    ]);
+    const scoutId = first.updates.find((update) =>
+      sopsOf(update.members).includes('scout-0')
+    )!.id;
 
-    const [, merged] = registerAll([[straight, tilted], [between]]);
-    const state = merged.removed.reduce(forgetCollection, merged.state);
-    const third = registerInstances(state, [between]);
+    const scoutsOf = ({ updates }: typeof first) =>
+      sopsOf(updates.find((update) => update.id === scoutId)!.members);
+    expect(scoutsOf(second)).toEqual(['scout-0', 'scout-1']);
+    expect(scoutsOf(third)).toEqual(['scout-0', 'scout-1', 'scout-2']);
+    expect(
+      second.updates.map((update) => sopsOf(update.members))
+    ).toContainEqual(['sop-1']);
+  });
 
-    expect(third.updates[0].members).toHaveLength(3);
+  it('grows the collection that opened beside a kept one', () => {
+    const { splitter, straight, near } = splittingInstances(slice);
+    const later = slice({ sop: 'sop-0', z: 3, orientation: tilt(-0.005) });
+
+    const [first, split, grown] = registerAll([
+      [straight, near],
+      [splitter],
+      [later],
+    ]);
+
+    const opened = split.updates.find((update) =>
+      update.members.includes(splitter)
+    )!;
+    expect(
+      grown.updates.map(({ id, members }) => [id, sopsOf(members)])
+    ).toEqual([[opened.id, ['sop-1', 'sop-0']]]);
+    expect(first.updates[0].id).not.toBe(opened.id);
+  });
+
+  it('grows the collection that opened beside a kept one while both are separated', () => {
+    // One volume of two passes that do not overlap yet; later slices of both
+    // passes make them overlap, which also separates the volume beside it.
+    const [first, beside, grown] = registerAll([
+      [...acquisition('1', [0]), ...acquisition('2', [2])],
+      [...acquisition('1', [2]), ...acquisition('2', [0])],
+      acquisition('1', [4]),
+    ]);
+
+    const opened = beside.updates.find((update) =>
+      sopsOf(update.members).includes('2-0')
+    )!;
+    expect(
+      grown.updates.map(({ id, members }) => [id, sopsOf(members)])
+    ).toEqual([[opened.id, ['2-0', '1-2', '1-4']]]);
+    expect(opened.id).not.toBe(first.updates[0].id);
   });
 
   it('says how each collection differs from what was committed', () => {
@@ -279,13 +387,13 @@ describe('pure instance registry', () => {
     expect(changes).toEqual([[false], [true], [false]]);
   });
 
-  it('reports a collection a sibling relabelled without calling its volume changed', () => {
+  it('reports a collection a sibling relabeled without calling its volume changed', () => {
     const [first, second] = registerAll([
       acquisition('1', [0, 2]),
-      acquisition('2', [1, 3]),
+      acquisition('2', [0.5, 2.5]),
     ]);
 
-    expect(first.updates[0].collection.label).toBeNull();
+    expect(first.updates[0].collection.label).toBeUndefined();
     expect(
       second.updates.map(({ id, unchanged, collection }) => [
         id === first.updates[0].id,
@@ -296,7 +404,6 @@ describe('pure instance registry', () => {
       [true, true, 'acquisition 1'],
       [false, false, 'acquisition 2'],
     ]);
-    expect(second.removed).toEqual([]);
   });
 
   it('reports a collection whose label another pixel shape changed, and leaves an untouched one out', () => {
@@ -305,7 +412,7 @@ describe('pure instance registry', () => {
     const [first, second, third] = registerAll([
       acquisition('1', [0, 2]),
       [scout],
-      acquisition('2', [1, 3]),
+      acquisition('2', [0.5, 2.5]),
     ]);
 
     expect(
@@ -323,27 +430,25 @@ describe('pure instance registry', () => {
     expect(
       third.updates.map((update) => sopsOf(update.members))
     ).not.toContainEqual(['scout']);
-    const relabelled = third.updates.find(
+    const relabeled = third.updates.find(
       (update) => update.id === first.updates[0].id
     )!;
-    expect(sopsOf(relabelled.members)).toEqual(['1-0', '1-2']);
-    expect(relabelled.collection.label).toBe('rows 4, acquisition 1');
-    expect(third.removed).toEqual([]);
+    expect(sopsOf(relabeled.members)).toEqual(['1-0', '1-2']);
+    expect(relabeled.collection.label).toBe('rows 4, acquisition 1');
   });
 
   // The positions of the two passes already earned their separation; a later
-  // slice nothing spatial can be said about must not dissolve it.
+  // slice nothing spatial can be said about must not undo it.
   it('keeps two separated acquisitions when a positionless instance arrives later', () => {
     const passes = [
       ...acquisition('1', [0, 2, 4]),
-      ...acquisition('2', [1, 3, 5]),
+      ...acquisition('2', [0.5, 2.5, 4.5]),
     ];
     const blind = slice({ sop: 'blind', z: null, instanceNumber: 9 });
 
     const [separated, later, again] = registerAll([passes, [blind], passes]);
 
     expect(separated.updates).toHaveLength(2);
-    expect(later.removed).toEqual([]);
     expect(later.updates.map((update) => sopsOf(update.members))).toEqual([
       ['blind'],
     ]);
@@ -356,25 +461,80 @@ describe('pure instance registry', () => {
     ).toEqual(separated.updates.map(({ id, members }) => [id, members, true]));
   });
 
-  it('reports a collection whose axes a sibling pass outvoted as changed', () => {
+  it('keeps an anonymous volume when a later pass separates it', () => {
+    const anonymous = (number: string, zs: number[]) =>
+      zs.map((z) =>
+        slice({ sop: null, z, tags: { [Tags.AcquisitionNumber]: number } })
+      );
+    const first = anonymous('1', [0, 2, 4]);
+
+    const [before, after] = registerAll([
+      first,
+      anonymous('2', [0.5, 2.5, 4.5]),
+    ]);
+
+    const kept = after.updates.find((update) =>
+      update.members.includes(first[0])
+    )!;
+    expect([kept.id, kept.members, kept.unchanged]).toEqual([
+      before.updates[0].id,
+      first,
+      true,
+    ]);
+  });
+
+  it('keeps the volumes a deleted pass had separated apart', () => {
+    const [separated] = registerAll([
+      [
+        ...acquisition('1', [0, 2, 4]),
+        ...acquisition('2', [1, 3, 5]),
+        ...acquisition('3', [10, 12, 14]),
+      ],
+    ]);
+    const idOf = (sop: string) =>
+      separated.updates.find((update) => sopsOf(update.members).includes(sop))!
+        .id;
+
+    const later = registerInstances(
+      forgetCollection(separated.state, idOf('2-1')),
+      [...acquisition('1', [0]), ...acquisition('3', [10])]
+    );
+
+    expect(
+      later.updates.map(({ id, members, unchanged, collection }) => [
+        id,
+        sopsOf(members),
+        unchanged,
+        collection.label,
+      ])
+    ).toEqual([
+      [idOf('1-0'), ['1-0', '1-2', '1-4'], true, 'acquisition 1'],
+      [idOf('3-10'), ['3-10', '3-12', '3-14'], true, 'acquisition 3'],
+    ]);
+  });
+
+  it('leaves a pass out of the updates when a sibling pass outnumbers its axes', () => {
     // Within the orientation tolerance, so one bucket, but leaning the normal.
     const tilted = '1\\0\\0\\0\\0.99995\\0.0099998';
 
     const [first, second] = registerAll([
-      [...acquisition('1', [0, 2]), ...acquisition('2', [1, 3], tilted)],
-      acquisition('2', [5], tilted),
+      [...acquisition('1', [0, 2]), ...acquisition('2', [0.5, 2.5], tilted)],
+      acquisition('2', [4.5], tilted),
     ]);
 
-    const before = first.updates.find((update) =>
-      sopsOf(update.members).includes('1-0')
+    const passTwo = first.updates.find((update) =>
+      sopsOf(update.members).includes('2-0.5')
     )!;
-    const after = second.updates.find((update) => update.id === before.id)!;
-    expect(sopsOf(after.members)).toEqual(['1-0', '1-2']);
-    expect(after.collection.key).toEqual(before.collection.key);
-    expect(after.collection.orientation).not.toEqual(
-      before.collection.orientation
-    );
-    expect(after.unchanged).toBe(false);
+    expect(first.updates).toHaveLength(2);
+    expect(
+      second.updates.map(({ id, members, collection }) => [
+        id,
+        sopsOf(members),
+        collection.orientation,
+      ])
+    ).toEqual([
+      [passTwo.id, ['2-0.5', '2-2.5', '2-4.5'], passTwo.collection.orientation],
+    ]);
   });
 
   it('plans series independently', () => {
@@ -393,7 +553,8 @@ describe('pure instance registry', () => {
     const kept = slice({ sop: 'a', z: 0 });
     const { state } = registerInstances(emptyRegistry, [kept]);
 
-    registerInstances(state, [slice({ sop: 'b', z: 1 })]);
+    // Kept in the state, this copy would make the retry a conflict.
+    registerInstances(state, [slice({ sop: 'b', z: 2 })]);
     const retried = slice({ sop: 'b', z: 1 });
     const { updates } = registerInstances(state, [retried]);
 
@@ -409,21 +570,21 @@ describe('pure instance registry', () => {
     const scoutId = updates.find((update) => update.members[0] === scout)!.id;
 
     const forgotten = forgetCollection(state, scoutId);
-    const resupplied = slice({ sop: 'scout', rows: '8' });
+    // Still registered, a scout moved like this would be a conflict.
+    const resupplied = slice({ sop: 'scout', rows: '8', z: 3 });
     const again = registerInstances(forgotten, [
       resupplied,
       slice({ sop: 'kept' }),
     ]);
 
-    // Identity, not shape: the forgotten instance is an equal but stale object.
     const membersOf = (sop: string) =>
       again.updates.find((update) => sopsOf(update.members)[0] === sop)!
         .members;
     expect(membersOf('scout')).toHaveLength(1);
     expect(membersOf('scout')[0]).toBe(resupplied);
-    expect(membersOf('kept')[0]).toBe(kept);
+    expect(membersOf('kept')).toHaveLength(1);
+    expect(again.conflictingInstanceUids).toEqual([]);
     expect(again.updates.map((update) => update.id)).toContain(scoutId);
-    expect(again.removed).toEqual([]);
     expect(forgetCollection(forgotten, 'unknown')).toBe(forgotten);
   });
 

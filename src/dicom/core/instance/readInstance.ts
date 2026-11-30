@@ -10,25 +10,25 @@ import type { Awaitable } from '../utils';
 /**
  * One parsed header and where its bytes live. The dataset omits private
  * elements, including those nested in public sequences; the source still
- * holds every original byte. Identity matters: registries and volumes
- * recognize an instance by this object.
+ * holds every original byte. Registries and volumes recognize an instance by
+ * its SOP Instance UID, and by this object when it has none.
  */
 export type Instance = Readonly<{
   source: ByteSource;
   dataset: DicomDataset;
-  /** How the bytes opened: with or without the Part 10 preamble and file meta. */
-  layout: DicomLayout | null;
-  /** As the file meta names it, or as a bare data set's first element suggests. */
-  transferSyntaxUid: string | null;
-  /** Null when the header names no Pixel Data or its element head is cut short. */
-  pixelData: PixelDataElement | null;
+  /** How the bytes opened. */
+  layout?: DicomLayout;
+  /** As the file meta names it, or as the data set's first element suggests. */
+  transferSyntaxUid?: string;
+  /** Absent when the header names no Pixel Data or its element head is cut short. */
+  pixelData?: PixelDataElement;
 }>;
 
 export type ReadInstanceOptions = {
   readDataset?: (bytes: Uint8Array) => Awaitable<DicomDataset>;
 };
 
-/** Reads the header only, cancelling the stream where Pixel Data begins. */
+/** Reads the header only, canceling the stream where Pixel Data begins. */
 export async function readInstance(
   source: ByteSource,
   signal: AbortSignal,

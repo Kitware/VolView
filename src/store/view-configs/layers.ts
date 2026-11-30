@@ -1,4 +1,3 @@
-import { getWindowMetadata } from '@/src/utils/dicom/windowMetadata';
 import vtkPiecewiseFunctionProxy from '@kitware/vtk.js/Proxy/Core/PiecewiseFunctionProxy';
 import { defineStore } from 'pinia';
 import { reactive } from 'vue';
@@ -125,7 +124,7 @@ export const useLayerColoringStore = defineStore('layerColoring', () => {
       source instanceof DicomVolumeImage && source.getModality() === 'PT';
     const dicomRange = isPET
       ? getConsistentDicomWindowRange(
-          source.getInstances().map(({ dataset }) => getWindowMetadata(dataset))
+          source.getInstances().map(({ dataset }) => dataset)
         )
       : undefined;
     return {

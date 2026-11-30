@@ -52,8 +52,8 @@ export const valueDecoder =
     return pixels;
   };
 
-/** The first sample of every slice, or null where none is loaded yet. */
+/** The first sample of every slice, or undefined where none is loaded yet. */
 export const sliceValues = (volume: Volume) =>
   Array.from(volume.loaded, (isLoaded, slice) =>
-    isLoaded ? volume.data[slice * PIXELS_PER_SLICE] : null
+    isLoaded !== 0 ? volume.data[slice * PIXELS_PER_SLICE] : undefined
   );

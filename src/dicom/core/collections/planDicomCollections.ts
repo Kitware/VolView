@@ -6,9 +6,12 @@ import {
   type PositionOf,
 } from './splitOverlappingAcquisitions';
 import { projectOnNormal, sliceNormalOf } from './instanceFacts';
+import { storageDirection } from './multiframeGeometry';
 import {
   IN_PLANE_TOLERANCE_MM,
+  samePlaneTolerance,
   reconstructInstances,
+  reconstructVolume,
   type IrregularReason,
   type Reconstruction,
 } from './reconstructVolume';
@@ -19,42 +22,54 @@ import {
  */
 export type InstanceFacts = {
   // Identity. Instances without a SOP Instance UID are never deduplicated.
-  sopInstanceUid: string | null;
-  seriesInstanceUid: string | null;
+  sopInstanceUid?: string;
+  seriesInstanceUid?: string;
 
   // Acquisition descriptors split spatial stacks only where their ranges overlap.
-  seriesNumber: string | null;
-  sequenceName: string | null;
-  sliceThickness: string | null;
-  seriesDate: string | null;
+  seriesNumber?: string;
+  sequenceName?: string;
+  sliceThickness?: string;
+  seriesDate?: string;
   // Pixel shape must agree before slices can share an allocation.
-  rows: string | null;
-  columns: string | null;
-  samplesPerPixel: string | null;
-  numberOfFrames: string | null;
+  rows?: string;
+  columns?: string;
+  samplesPerPixel?: string;
+  numberOfFrames?: string;
 
   // Geometry. Any of these may be unreadable.
-  orientation: number[] | null;
-  position: number[] | null;
-  projectedPosition: number | null;
-  pixelSpacing: number[] | null;
+  orientation?: number[];
+  position?: number[];
+  projectedPosition?: number;
+  pixelSpacing?: number[];
   /** Geometry of the frames within one instance. */
   frameReconstruction?: Reconstruction;
+  /** The readable axes of each frame within one instance. */
+  frameOrientations?: number[][];
+  /** Where each frame within one instance sits, when they form one stack. */
+  framePositions?: Array<number[] | undefined>;
 
   // Ordering fallback.
-  instanceNumber: number | null;
+  instanceNumber?: number;
 
   // Semantic partition facts: what distinguishes one scan of a range from
   // another within a series. Normalized for equality.
-  acquisitionNumber: string | null;
-  temporalPositionIdentifier: string | null;
-  echoNumbers: string | null;
-  diffusionBValue: string | null;
+  acquisitionNumber?: string;
+  temporalPositionIdentifier?: string;
+  echoNumbers?: string;
+  diffusionBValue?: string;
+
+  // One instance's frames split over the instances sharing a concatenation
+  // UID, each holding the offset of its first frame in the whole.
+  concatenationUid?: string;
+  concatenationFrameOffset?: number;
+
+  // A SEG object loads from its own file alone.
+  segmentation?: true;
 };
 
 export type CollectionKey = {
   seriesKey: string;
-  parts: Array<[string, string | null]>;
+  parts: Array<[string, string | undefined]>;
 };
 
 export type DicomCollection = {
@@ -64,11 +79,11 @@ export type DicomCollection = {
   members: InstanceFacts[];
   // The axes the members were ordered and judged on. Allocation must build
   // on these too, or the warnings describe a volume other than the one shown.
-  orientation: number[] | null;
+  orientation?: number[];
   reconstruction: Reconstruction;
   // Names the scan the collection was separated out as ('acquisition 2',
-  // 'phase 3, echo 1'); null when nothing separated it from its series.
-  label: string | null;
+  // 'phase 3, echo 1'); absent when nothing separated it from its series.
+  label?: string;
   // Conditions the user should hear about: the collection loads, but not as
   // the sound volume its series promised.
   warnings: string[];
@@ -86,6 +101,11 @@ const HARD_FACT_RULES = [
   'samplesPerPixel',
   'numberOfFrames',
 ] as const;
+
+// The parts of one instance differ in how many of its frames they hold.
+const PART_FACT_RULES = HARD_FACT_RULES.filter(
+  (rule) => rule !== 'numberOfFrames'
+);
 
 const ORIENTATION_RULE = 'orientation';
 
@@ -136,22 +156,22 @@ const reconstructionWarnings = (
   return RECONSTRUCTION_WARNINGS[reconstruction.reason];
 };
 
-// Nulls sort last so a missing identity never becomes a bucket representative.
-const compareUid = (left: string | null, right: string | null) => {
+// Absent UIDs sort last so a missing identity never becomes a bucket representative.
+const compareUid = (left: string | undefined, right: string | undefined) => {
   if (left === right) return 0;
-  if (left === null) return 1;
-  if (right === null) return -1;
+  if (left === undefined) return 1;
+  if (right === undefined) return -1;
   return left < right ? -1 : 1;
 };
 
 const compareBySopUid = (left: InstanceFacts, right: InstanceFacts) =>
   compareUid(left.sopInstanceUid, right.sopInstanceUid);
 
-const readableNumber = (value: number | null): value is number =>
-  value !== null && Number.isFinite(value);
+const readableNumber = (value: number | undefined): value is number =>
+  value !== undefined && Number.isFinite(value);
 
 // Unreadable numbers sort last so they never win a tie-break.
-const compareNumber = (left: number | null, right: number | null) => {
+const compareNumber = (left: number | undefined, right: number | undefined) => {
   if (!readableNumber(left)) return readableNumber(right) ? 1 : 0;
   if (!readableNumber(right)) return -1;
   return left === right ? 0 : left - right;
@@ -164,17 +184,21 @@ const compareWalkOrder = (left: InstanceFacts, right: InstanceFacts) =>
   compareNumber(left.projectedPosition, right.projectedPosition) ||
   compareNumber(left.instanceNumber, right.instanceNumber);
 
-const readableOrientation = (value: number[] | null): value is number[] =>
-  value !== null &&
+const readableOrientation = (value: number[] | undefined): value is number[] =>
+  value !== undefined &&
   value.length === 6 &&
   value.every((v) => Number.isFinite(v));
 
 const orientationValue = (orientation: number[]) =>
   orientation.map(String).join(',');
 
-// Ties go to the first given, so a walk ordered input decides them the same
-// way whatever order the files arrived in.
-const mostDeclared = (orientations: number[][]) => {
+// Ties go to the first walked, so they are decided the same way whatever order
+// the files arrived in. Undefined when no member declares readable axes.
+const mostDeclared = (members: InstanceFacts[]) => {
+  const orientations = [...members]
+    .sort(compareWalkOrder)
+    .map((member) => member.orientation)
+    .filter(readableOrientation);
   const counts = new Map<string, number>();
   orientations.forEach((orientation) => {
     const value = orientationValue(orientation);
@@ -182,9 +206,11 @@ const mostDeclared = (orientations: number[][]) => {
   });
   const countOf = (orientation: number[]) =>
     counts.get(orientationValue(orientation)) as number;
-  return orientations.reduce((best, orientation) =>
-    countOf(orientation) > countOf(best) ? orientation : best
-  );
+  return orientations.length === 0
+    ? undefined
+    : orientations.reduce((best, orientation) =>
+        countOf(orientation) > countOf(best) ? orientation : best
+      );
 };
 
 /**
@@ -192,9 +218,12 @@ const mostDeclared = (orientations: number[][]) => {
  * mm. A volume has one direction, so a slice leaning off it is resampled
  * nowhere: its samples are simply shown as if it did not lean.
  */
-const leanOffAxes = (axes: number[], member: InstanceFacts) => {
-  const { orientation } = member;
-  if (!readableOrientation(orientation) || member.pixelSpacing === null)
+const leanOffAxes = (
+  axes: number[],
+  member: InstanceFacts,
+  orientation = member.orientation
+) => {
+  if (!readableOrientation(orientation) || member.pixelSpacing === undefined)
     return 0;
   const [rowSpacing, columnSpacing] = member.pixelSpacing;
   const width = Number(member.columns) * columnSpacing;
@@ -208,9 +237,14 @@ const leanOffAxes = (axes: number[], member: InstanceFacts) => {
   );
 };
 
-const nonparallel = (axes: number[] | null, members: InstanceFacts[]) =>
-  axes !== null &&
-  members.some((member) => leanOffAxes(axes, member) > IN_PLANE_TOLERANCE_MM);
+const nonparallel = (axes: number[] | undefined, members: InstanceFacts[]) =>
+  axes !== undefined &&
+  members.some((member) =>
+    (member.frameOrientations ?? [member.orientation]).some(
+      (orientation) =>
+        leanOffAxes(axes, member, orientation) > IN_PLANE_TOLERANCE_MM
+    )
+  );
 
 const canonicalKey = (key: CollectionKey) =>
   JSON.stringify([key.seriesKey, key.parts]);
@@ -220,7 +254,7 @@ const hardFactSignature = (instance: InstanceFacts) =>
 
 const hardFactParts = (instance: InstanceFacts) =>
   HARD_FACT_RULES.map(
-    (rule) => [rule, instance[rule]] as [string, string | null]
+    (rule) => [rule, instance[rule]] as [string, string | undefined]
   );
 
 const hardFactLabeler = (all: InstanceFacts[]) => {
@@ -269,23 +303,18 @@ const bucketByOrientation = (instances: InstanceFacts[]) => {
   // several positions. The reference stays the key, which a collection ID is
   // minted from; the axes are the ones most members declare, so a stray slice
   // that happens to be walked first does not lean every other one.
-  const buckets = references.map((reference, index) => {
-    const orientation = mostDeclared(
-      walked
-        .filter((instance) => bucketOf.get(instance) === index)
-        .map((instance) => instance.orientation as number[])
-    );
-    return {
-      value: orientationValue(reference) as string | null,
-      orientation: orientation as number[] | null,
-      normal: sliceNormalOf(orientation) as number[] | null,
-      members: [] as InstanceFacts[],
-    };
-  });
+  const buckets = references.map((reference, index) => ({
+    value: orientationValue(reference) as string | undefined,
+    normal: sliceNormalOf(
+      mostDeclared(
+        walked.filter((instance) => bucketOf.get(instance) === index)
+      )
+    ),
+    members: [] as InstanceFacts[],
+  }));
   const unreadable = {
-    value: null,
-    orientation: null,
-    normal: null,
+    value: undefined,
+    normal: undefined,
     members: [] as InstanceFacts[],
   };
 
@@ -298,15 +327,28 @@ const bucketByOrientation = (instances: InstanceFacts[]) => {
   return unreadable.members.length > 0 ? [...buckets, unreadable] : buckets;
 };
 
-// A repeated position breaks on the instance number, keeping the scanner's
-// own sequence for the tied members. Position stays primary: the allocator
-// places slot i at origin + i * spacing along the normal, so any order that
-// is not monotone in position mirrors or scrambles the volume.
-const comparePosition =
-  (positionOf: PositionOf) => (left: InstanceFacts, right: InstanceFacts) =>
-    (positionOf(left) as number) - (positionOf(right) as number) ||
-    compareNumber(left.instanceNumber, right.instanceNumber) ||
-    compareWalkOrder(left, right);
+const compareTied = (left: InstanceFacts, right: InstanceFacts) =>
+  compareNumber(left.instanceNumber, right.instanceNumber) ||
+  compareWalkOrder(left, right);
+
+// Copies of one plane break on the instance number, keeping the scanner's own
+// sequence for them; planes chain as countPlanes merges them. Position stays
+// primary between planes: the allocator places slot i at origin + i * spacing
+// along the normal, so any order that is not monotone in position mirrors or
+// scrambles the volume.
+const orderByPosition = (members: InstanceFacts[], positionOf: PositionOf) => {
+  const at = (member: InstanceFacts) => positionOf(member) as number;
+  const tolerance = samePlaneTolerance(members);
+  const sorted = [...members].sort((left, right) => at(left) - at(right));
+  const planes = sorted.reduce<InstanceFacts[][]>((runs, member, index) => {
+    const samePlane =
+      index > 0 && at(member) - at(sorted[index - 1]) <= tolerance;
+    if (samePlane) runs[runs.length - 1].push(member);
+    else runs.push([member]);
+    return runs;
+  }, []);
+  return planes.flatMap((plane) => plane.sort(compareTied));
+};
 
 const compareInstanceNumber = (left: InstanceFacts, right: InstanceFacts) =>
   (left.instanceNumber as number) - (right.instanceNumber as number) ||
@@ -314,82 +356,177 @@ const compareInstanceNumber = (left: InstanceFacts, right: InstanceFacts) =>
 
 const orderMembers = (members: InstanceFacts[], positionOf: PositionOf) => {
   if (members.every((m) => readableNumber(positionOf(m))))
-    return [...members].sort(comparePosition(positionOf));
+    return orderByPosition(members, positionOf);
   if (members.every((m) => readableNumber(m.instanceNumber)))
     return [...members].sort(compareInstanceNumber);
   return [...members];
 };
 
-export function planDicomCollections({ seriesKey, instances }: PlanInput) {
-  const labelHardFacts = hardFactLabeler(instances);
+const standsAlone = (instance: InstanceFacts) =>
+  Number(instance.numberOfFrames) > 1 ||
+  instance.concatenationUid !== undefined ||
+  instance.segmentation === true;
 
-  const multiframe = (instance: InstanceFacts) =>
-    Number(instance.numberOfFrames) > 1;
+const concatenated = (group: InstanceFacts[]) =>
+  group.length > 1 && group[0].concatenationUid !== undefined;
+
+const frameTotal = (parts: InstanceFacts[]) =>
+  parts.reduce((sum, part) => sum + Number(part.numberOfFrames), 0);
+
+const compareFrameOffset = (left: InstanceFacts, right: InstanceFacts) =>
+  compareNumber(
+    left.concatenationFrameOffset,
+    right.concatenationFrameOffset
+  ) || compareWalkOrder(left, right);
+
+// Each part's frames begin where the previous part's end.
+const tiles = (parts: InstanceFacts[]) =>
+  parts.every((part, index) =>
+    index === 0
+      ? part.concatenationFrameOffset !== undefined
+      : part.concatenationFrameOffset ===
+        (parts[index - 1].concatenationFrameOffset as number) +
+          Number(parts[index - 1].numberOfFrames)
+  );
+
+const partSignature = (instance: InstanceFacts) =>
+  JSON.stringify([
+    ...PART_FACT_RULES.map((rule) => instance[rule]),
+    instance.concatenationUid,
+  ]);
+
+/**
+ * One group per multi-frame instance, except that the parts of a
+ * concatenation whose offsets tile its frames are one instance again.
+ */
+const standaloneGroups = (instances: InstanceFacts[]) => [
+  ...instances
+    .filter((instance) => instance.concatenationUid === undefined)
+    .map((instance) => [instance]),
+  ...[
+    ...groupBy(
+      instances.filter((instance) => instance.concatenationUid !== undefined),
+      partSignature
+    ).values(),
+  ].flatMap((parts) => {
+    const ordered = [...parts].sort(compareFrameOffset);
+    return tiles(ordered) ? [ordered] : ordered.map((part) => [part]);
+  }),
+];
+
+// The facts a group is keyed and labeled by: a joined concatenation holds
+// the frames of every part.
+const groupFacts = (group: InstanceFacts[]) =>
+  concatenated(group)
+    ? { ...group[0], numberOfFrames: String(frameTotal(group)) }
+    : group[0];
+
+// Without frame geometry of its own, only a single-frame part is placed.
+const framePositionsOf = (part: InstanceFacts) =>
+  part.framePositions ??
+  (Number(part.numberOfFrames) > 1 ? [undefined] : [part.position]);
+
+/**
+ * The parts' frames judged as one stack, along the direction they are stored
+ * in. A part that is no regular stack of its own leaves the whole none either.
+ */
+const concatenationReconstruction = (
+  parts: InstanceFacts[],
+  orientation: number[] | undefined
+) => {
+  const irregularPart = parts
+    .map((part) => part.frameReconstruction)
+    .find((reconstruction) => reconstruction?.kind === 'irregular');
+  if (irregularPart !== undefined) return irregularPart;
+  const frames = parts.flatMap((part) =>
+    framePositionsOf(part).map((position) => ({
+      position,
+      pixelSpacing: part.pixelSpacing,
+    }))
+  );
+  return reconstructVolume(
+    frames,
+    storageDirection(orientation, frames[0].position, frames.at(-1)!.position)
+  );
+};
+
+export function planDicomCollections({ seriesKey, instances }: PlanInput) {
   const groups = [
     ...groupBy(
-      instances.filter((instance) => !multiframe(instance)),
+      instances.filter((instance) => !standsAlone(instance)),
       hardFactSignature
     ).values(),
-    ...instances.filter(multiframe).map((instance) => [instance]),
+    ...standaloneGroups(instances.filter(standsAlone)),
   ];
-  const parts = groups
-    .flatMap((group) =>
-      bucketByOrientation(group).map((bucket) => ({
-        group,
-        bucket,
-        positionOf: ((member) =>
-          projectOnNormal(bucket.normal, member.position)) as PositionOf,
-      }))
+  const labelHardFacts = hardFactLabeler(groups.map(groupFacts));
+  const positionOn =
+    (normal: number[] | undefined): PositionOf =>
+    (member) =>
+      projectOnNormal(normal, member.position);
+  // A joined concatenation is placed by its first part, as one instance is.
+  const parts = groups.flatMap((group) =>
+    bucketByOrientation(concatenated(group) ? [group[0]] : group).flatMap(
+      (bucket) =>
+        splitOverlappingAcquisitions(
+          bucket.members,
+          positionOn(bucket.normal)
+        ).map((part) => ({ group, bucket, part }))
     )
-    .flatMap(({ group, bucket, positionOf }) =>
-      splitOverlappingAcquisitions(bucket.members, positionOf).map((part) => ({
-        group,
-        bucket,
-        positionOf,
-        part,
-      }))
-    );
+  );
 
   // Only a slice kept out of a volume of its series is named for its position.
   const placed = parts.some(({ part }) => !part.unreadablePositions);
   const unreadableLabel = (unreadable: boolean) =>
-    unreadable && placed ? UNREADABLE_POSITION_LABEL : null;
+    unreadable && placed ? UNREADABLE_POSITION_LABEL : undefined;
 
   return parts
-    .map(({ group, bucket, positionOf, part }) => {
-      const members = orderMembers(part.members, positionOf);
-      const reconstruction = reconstructInstances(members, bucket.normal);
+    .map(({ group, bucket, part }) => {
+      const joined = concatenated(group);
+      const facts = groupFacts(group);
+      // A separated pass is a volume of its own, so it takes its own axes.
+      const orientation = mostDeclared(part.members);
+      const normal = sliceNormalOf(orientation);
+      const members = joined
+        ? group
+        : orderMembers(part.members, positionOn(normal));
+      const reconstruction = joined
+        ? concatenationReconstruction(group, orientation)
+        : reconstructInstances(members, normal);
+      // Called only for a standalone group: instanceKey mints a key for an
+      // anonymous instance.
+      const instancePart = (): [string, string | undefined] =>
+        joined
+          ? ['concatenation', facts.concatenationUid]
+          : ['instance', instanceKey(group[0])];
       const key: CollectionKey = {
         seriesKey,
         parts: [
-          ...hardFactParts(group[0]),
+          ...hardFactParts(facts),
           [ORIENTATION_RULE, bucket.value],
           ...part.parts,
-          ...(multiframe(group[0])
-            ? [['instance', instanceKey(group[0])] as [string, string]]
-            : []),
+          ...(standsAlone(facts) ? [instancePart()] : []),
         ],
       };
       return {
         key,
         members,
-        orientation: bucket.orientation,
+        orientation,
         reconstruction,
         label:
           [
-            labelHardFacts(group[0]),
+            labelHardFacts(facts),
             part.label,
             unreadableLabel(part.unreadablePositions),
           ]
             .filter(Boolean)
-            .join(', ') || null,
+            .join(', ') || undefined,
         warnings: [
           ...(part.repeatedPositions ? [REPEATED_POSITIONS_WARNING] : []),
           ...reconstructionWarnings(
             reconstruction,
-            members.length === 1 && !!members[0].frameReconstruction
+            joined || (members.length === 1 && !!members[0].frameReconstruction)
           ),
-          ...(nonparallel(bucket.orientation, members)
+          ...(nonparallel(orientation, members)
             ? [NONPARALLEL_SLICES_WARNING]
             : []),
         ],

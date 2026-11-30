@@ -13,6 +13,9 @@ const IMAGE_MACROS = new Map([
   ['00200037', '00209116'], // Plane Orientation (Patient)
   ['00281052', '00289145'], // Pixel Value Transformation: Intercept
   ['00281053', '00289145'], // Pixel Value Transformation: Slope
+  ['00281050', '00289132'], // Frame VOI LUT: Window Center
+  ['00281051', '00289132'], // Frame VOI LUT: Window Width
+  ['00281056', '00289132'], // Frame VOI LUT: VOI LUT Function
 ]);
 
 export function sequenceItems(dataset: DicomDataset, tag: string) {
@@ -31,7 +34,7 @@ const macroValue = (
  * sequences, including referenced images, never supply the image's own tags.
  */
 export function getFrameTag(
-  dataset: DicomDataset | null | undefined,
+  dataset: DicomDataset | undefined,
   tag: string,
   frameIndex = 0
 ) {

@@ -55,8 +55,8 @@ export function applyVolumeUpdate(image: vtkImageData, update: VolumeUpdate) {
 }
 
 /**
- * An 8 bit thumbnail of one loaded slice, windowed to the loaded range, or
- * to the slice's own luminance for color.
+ * An 8 bit thumbnail of one loaded slice, windowed to its own values, so it
+ * does not depend on which other slices have been announced.
  */
 export function sliceThumbnail(
   image: vtkImageData,
@@ -75,10 +75,7 @@ export function sliceThumbnail(
     width,
     height,
     components,
-    range:
-      components >= 3
-        ? thumbnailRange(data, components)
-        : (scalars.getRange(0) as [number, number]),
+    range: thumbnailRange(data, components),
     inverted,
   });
 }

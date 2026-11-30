@@ -6,6 +6,7 @@ import {
   isArchive,
 } from '@/src/io/import/common';
 import { Skip } from '@/src/utils/evaluateChain';
+import { omit } from '@/src/utils';
 import { DataSource, findStateFileLeaves } from '@/src/io/import/dataSource';
 
 const withoutLeadingSlashes = (path: string) => path.replace(/^\/+/, '');
@@ -52,8 +53,8 @@ const extractArchive: ImportHandler = async (dataSource, context) => {
         ...(leaf
           ? {
               stateFileLeaf: {
-                stateID: leaf.stateID,
-                ...(remaining.length ? { archivePaths: remaining } : {}),
+                ...omit(leaf, 'archivePaths'),
+                ...(remaining.length > 0 ? { archivePaths: remaining } : {}),
               },
             }
           : {}),

@@ -1,13 +1,19 @@
 import dcmjs, { DicomElement, DicomReadStream } from 'dcmjs';
 import {
-  DEFLATED_EXPLICIT_VR_LITTLE_ENDIAN,
+  ELEMENT_HEAD_LENGTH,
   EXPLICIT_VR_BIG_ENDIAN,
   EXPLICIT_VR_LITTLE_ENDIAN,
   IMPLICIT_VR_LITTLE_ENDIAN,
+  LAYOUT_HEAD_LENGTH,
   PART_10_HEADER_LENGTH,
+  SHORT_LENGTH_VRS,
   UNDEFINED_LENGTH,
+  dataSetSyntax,
+  isDeflatedSyntax,
+  opensWithVr,
   sniffDicomLayout,
 } from './dicomLayout';
+import { toAscii, trimDicomPadding } from '../utils';
 
 const { encodingMapping } = dcmjs.constants;
 const {
@@ -23,40 +29,27 @@ const TRANSFER_SYNTAX_UID = '00020010';
 const PIXEL_DATA = '7FE00010';
 const RESERVED_LENGTH = 2;
 
-/** VRs whose explicit form carries two reserved bytes and a 32 bit length. */
-const LENGTH_32_VRS = new Set([
-  'OB',
-  'OD',
-  'OF',
-  'OL',
-  'OV',
-  'OW',
-  'SQ',
-  'SV',
-  'UC',
-  'UN',
-  'UR',
-  'UT',
-  'UV',
-]);
-
-/** Bound on one `String.fromCharCode` spread, which is an argument list. */
-const SPREAD_LIMIT = 4096;
-
-/** A byte string holds one code unit per byte, which `toBytes` reverses. */
-export const binaryString = (bytes: Uint8Array) => {
-  let text = '';
-  for (let i = 0; i < bytes.length; i += SPREAD_LIMIT)
-    text += String.fromCharCode(...bytes.subarray(i, i + SPREAD_LIMIT));
-  return text;
-};
-
+/** Reverses `toAscii`: one byte per code unit. */
 export const toBytes = (raw: string) =>
   Uint8Array.from(raw, (char) => char.charCodeAt(0) & 0xff);
 
-/** DICOM character set name to `TextDecoder` label, as dcmjs tabulates it. */
+/**
+ * dcmjs's table plus the Defined Terms of PS3.3 C.12.1.1.2 it lacks. A Map
+ * keeps a name like 'constructor' from resolving to an inherited member.
+ */
+const ENCODING_LABELS = new Map(
+  Object.entries({
+    ...encodingMapping,
+    'iso-ir-203': 'iso-8859-15',
+    'iso-2022-ir-203': 'iso-8859-15',
+  })
+);
+
+/** DICOM character set name to `TextDecoder` label. */
 export const encodingLabel = (name: string) =>
-  encodingMapping[name.trim().replace(/[_ ]/g, '-').toLowerCase()];
+  ENCODING_LABELS.get(
+    trimDicomPadding(name).replace(/[_ ]/g, '-').toLowerCase()
+  );
 
 /**
  * One value as the file wrote it. A text VR is a byte string, so the Specific
@@ -84,7 +77,7 @@ export type ParsedElement = {
  */
 const byteDecoder = {
   decode: (view: ArrayBufferView) =>
-    binaryString(new Uint8Array(view.buffer, view.byteOffset, view.byteLength)),
+    toAscii(new Uint8Array(view.buffer, view.byteOffset, view.byteLength)),
 };
 
 /**
@@ -102,7 +95,7 @@ const viewBytes = (value: unknown) => {
   if (value instanceof ArrayBuffer) return new Uint8Array(value);
   if (ArrayBuffer.isView(value))
     return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
-  return null;
+  return undefined;
 };
 
 /** A group or element number as four upper case hexadecimal digits. */
@@ -119,31 +112,31 @@ const bufferOf = (bytes: Uint8Array) =>
     : (bytes.slice().buffer as ArrayBuffer);
 
 const pastDeflatedMeta = (syntax: unknown, offset: number, end: number) =>
-  syntax === DEFLATED_EXPLICIT_VR_LITTLE_ENDIAN && offset >= end;
+  typeof syntax === 'string' && isDeflatedSyntax(syntax) && offset >= end;
 
 /**
  * Opens the data set. A file without the Part 10 preamble is read from its
- * first element; one without file meta information is read in the transfer
- * syntax its first element suggests.
+ * first element. The data set is read in the transfer syntax its first
+ * element suggests when no file meta information names one, or when the named
+ * one is a native little endian syntax in the other VR form.
  */
 const openFile = (bytes: Uint8Array) => {
-  const layout = sniffDicomLayout(bytes.subarray(0, PART_10_HEADER_LENGTH));
+  const layout = sniffDicomLayout(bytes.subarray(0, LAYOUT_HEAD_LENGTH));
 
   const stream = new ReadBufferStream(bufferOf(bytes));
   stream.reset();
   if (layout.preamble) stream.increment(PART_10_HEADER_LENGTH);
-  if (!layout.fileMeta)
-    return {
-      dataSet: readsBytes(stream),
-      syntax: DicomMessage._normalizeSyntax(layout.transferSyntaxUid),
-    };
 
   // Read group 2 sequentially when its group length is absent. A declared
   // length also prevents compressed data from being mistaken for more meta.
-  let syntax: unknown;
+  let named: unknown;
   let metaEnd = bytes.length;
   stream.setEndian(true);
-  while (!stream.end() && !pastDeflatedMeta(syntax, stream.offset, metaEnd)) {
+  while (
+    layout.fileMeta &&
+    !stream.end() &&
+    !pastDeflatedMeta(named, stream.offset, metaEnd)
+  ) {
     const start = stream.offset;
     const group = stream.readUint16();
     stream.offset = start;
@@ -154,15 +147,17 @@ const openFile = (bytes: Uint8Array) => {
       const [length] = attribute.values as number[];
       metaEnd = stream.offset + length;
     }
-    if (tag === TRANSFER_SYNTAX_UID) [syntax] = attribute.values as unknown[];
+    if (tag === TRANSFER_SYNTAX_UID) [named] = attribute.values as unknown[];
   }
-  if (typeof syntax !== 'string')
-    throw new Error('Not a DICOM file: the transfer syntax is missing');
+  const { offset } = stream;
+  const syntax = dataSetSyntax(
+    typeof named === 'string' ? named : undefined,
+    bytes.subarray(offset, offset + ELEMENT_HEAD_LENGTH)
+  );
 
-  const dataSet =
-    syntax === DEFLATED_EXPLICIT_VR_LITTLE_ENDIAN
-      ? new DeflatedReadBufferStream(stream)
-      : stream;
+  const dataSet = isDeflatedSyntax(syntax)
+    ? new DeflatedReadBufferStream(stream)
+    : stream;
   return {
     dataSet: readsBytes(dataSet),
     syntax: DicomMessage._normalizeSyntax(syntax),
@@ -204,7 +199,7 @@ const peekElementHead = (dataSet: DicomReadStream, syntax: string) => {
   const group = dataSet.readUint16();
   const element = dataSet.readUint16();
   const vr = implicit ? dictionaryVr(group, element) : dataSet.readVR();
-  const length32 = implicit || LENGTH_32_VRS.has(vr ?? '');
+  const length32 = implicit || !SHORT_LENGTH_VRS.has(vr ?? '');
   if (length32 && !implicit) dataSet.increment(RESERVED_LENGTH);
   const length = length32 ? dataSet.readUint32() : dataSet.readUint16();
   const valueStart = dataSet.offset;
@@ -228,9 +223,9 @@ const sequenceOf = ({
         group,
         element,
         valueStart,
-        end: length === UNDEFINED_LENGTH ? null : valueStart + length,
+        end: length === UNDEFINED_LENGTH ? undefined : valueStart + length,
       }
-    : null;
+    : undefined;
 };
 
 /**
@@ -303,14 +298,14 @@ const readSequence = (
   sequence: NonNullable<ReturnType<typeof sequenceOf>>
 ): ParsedElement => {
   const { group, element, valueStart, end } = sequence;
-  if (end !== null && end > dataSet.endOffset)
+  if (end !== undefined && end > dataSet.endOffset)
     throw new Error('Sequence exceeds the available dataset bytes');
   const takeValue = (valueEnd: number) => {
     const value = new Uint8Array(dataSet.slice(valueStart, valueEnd));
     dataSet.offset = valueEnd;
     return value;
   };
-  if (sequence.unknown && end !== null) {
+  if (sequence.unknown && end !== undefined) {
     // PS3.5 6.2.2: a known UN value retains Implicit VR Little Endian encoding.
     const bytes = implicitElement(group, element, takeValue(end));
     return readElements(
@@ -331,7 +326,7 @@ const readSequence = (
     const itemSyntax = sequence.unknown ? IMPLICIT_VR_LITTLE_ENDIAN : syntax;
     return { ...head, items: readSequenceItems(dataSet, itemSyntax, end) };
   } catch (error) {
-    if (end === null) throw error;
+    if (end === undefined) throw error;
     return {
       ...head,
       unread: { bytes: takeValue(end), reason: String(error) },
@@ -341,10 +336,10 @@ const readSequence = (
 
 const assertSequenceBounds = (
   offset: number,
-  end: number | null,
+  end: number | undefined,
   length = 0
 ) => {
-  if (end !== null && offset + length > end)
+  if (end !== undefined && offset + length > end)
     throw new Error('Sequence item exceeds the declared sequence length');
 };
 
@@ -353,26 +348,39 @@ function readSequenceItemLength(dataSet: DicomReadStream, syntax: string) {
   const group = dataSet.readUint16();
   const element = dataSet.readUint16();
   const length = dataSet.readUint32();
-  if (group === 0xfffe && element === 0xe0dd && length === 0) return null;
+  // Some writers give a delimiter a nonzero length, which GDCM ignores too.
+  if (group === 0xfffe && element === 0xe0dd) return undefined;
   if (group !== 0xfffe || element !== 0xe000)
     throw new Error('Expected a sequence item');
   return length;
 }
 
+/** Some writers encode items in the other VR form than their sequence. */
+const itemContentSyntax = (dataSet: DicomReadStream, syntax: string) => {
+  if (syntax === EXPLICIT_VR_BIG_ENDIAN) return syntax;
+  const { offset } = dataSet;
+  const head = new Uint8Array(
+    dataSet.slice(offset, offset + ELEMENT_HEAD_LENGTH)
+  );
+  return opensWithVr(head)
+    ? EXPLICIT_VR_LITTLE_ENDIAN
+    : IMPLICIT_VR_LITTLE_ENDIAN;
+};
+
 function readSequenceItems(
   dataSet: DicomReadStream,
   syntax: string,
-  end: number | null
+  end: number | undefined
 ) {
   const items: ParsedElement[][] = [];
-  while (end === null || dataSet.offset < end) {
+  while (end === undefined || dataSet.offset < end) {
     assertSequenceBounds(dataSet.offset, end, 8);
     const length = readSequenceItemLength(dataSet, syntax);
-    if (length === null) {
+    if (length === undefined) {
       assertSequenceBounds(dataSet.offset, end);
       // A defined length still bounds the value after a premature delimiter.
       // Its trailing bytes cannot become elements of the enclosing dataset.
-      if (end !== null) dataSet.offset = end;
+      if (end !== undefined) dataSet.offset = end;
       return items;
     }
     assertSequenceBounds(
@@ -380,20 +388,23 @@ function readSequenceItems(
       end,
       length === UNDEFINED_LENGTH ? 0 : length
     );
+    const contentSyntax = itemContentSyntax(dataSet, syntax);
     items.push(
       length === UNDEFINED_LENGTH
-        ? readElements(dataSet, syntax, {
+        ? readElements(dataSet, contentSyntax, {
             untilItemDelimiter: true,
             stopAtPixelData: false,
           })
-        : readElements(dataSet.more(length), syntax, { stopAtPixelData: false })
+        : readElements(dataSet.more(length), contentSyntax, {
+            stopAtPixelData: false,
+          })
     );
     assertSequenceBounds(dataSet.offset, end);
   }
   return items;
 }
 
-/** Consumes an item delimiter, leaving any other element unread. */
+/** Consumes an item delimiter, ignoring its length, or leaves an element unread. */
 const readItemDelimiter = (dataSet: DicomReadStream, syntax: string) => {
   const start = dataSet.offset;
   dataSet.setEndian(syntax !== EXPLICIT_VR_BIG_ENDIAN);
@@ -403,8 +414,7 @@ const readItemDelimiter = (dataSet: DicomReadStream, syntax: string) => {
     dataSet.offset = start;
     return false;
   }
-  if (dataSet.readUint32() !== 0)
-    throw new Error('Invalid item delimiter length');
+  dataSet.increment(4);
   return true;
 };
 
@@ -435,7 +445,7 @@ const readNextElement = (
   const head = peekElementHead(dataSet, syntax);
   const sequence = sequenceOf(head);
   if (sequence && stopAtPixelData && isPixelData(sequence))
-    return { element: null, done: true };
+    return { element: undefined, done: true };
   if (sequence)
     return { element: readSequence(dataSet, syntax, sequence), done: false };
   assertValueFits(dataSet, head, stopAtPixelData);
@@ -446,7 +456,7 @@ const readNextElement = (
     stopAtPixelData ? READ_OPTIONS : { forceStoreRaw: true }
   );
   const done = stopAtPixelData && element.tag.toCleanString() === PIXEL_DATA;
-  if (done || element.vr === 0) return { element: null, done };
+  if (done || element.vr === 0) return { element: undefined, done };
   const parsed = parsedElement(element);
   // dcmjs reads an empty fixed-size number as its default of 0.
   const values = head.length === 0 ? [] : parsed.values;
@@ -457,7 +467,7 @@ const readElements = (
   dataSet: DicomReadStream,
   syntax: string,
   { untilItemDelimiter = false, stopAtPixelData = true } = {}
-): ParsedElement[] => {
+) => {
   const elements: ParsedElement[] = [];
   let done = false;
   while (!done && !dataSet.end()) {

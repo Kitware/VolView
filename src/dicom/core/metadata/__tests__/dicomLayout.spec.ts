@@ -1,14 +1,23 @@
 import { describe, expect, it } from 'vitest';
 import {
+  EXPLICIT_VR_BIG_ENDIAN,
   EXPLICIT_VR_LITTLE_ENDIAN,
   IMPLICIT_VR_LITTLE_ENDIAN,
-  PART_10_HEADER_LENGTH,
+  LAYOUT_HEAD_LENGTH,
+  dataSetSyntax,
   sniffDicomLayout,
 } from '../dicomLayout';
-import { stripFileMeta, stripPreamble } from '@/tests/specs/syntheticDicom';
+import { concatBytes } from '../../utils';
+import {
+  stripFileMeta,
+  stripPreamble,
+  toImplicitVr,
+} from '@/tests/specs/syntheticDicom';
 import { buildSlice } from '@/tests/specs/dicomElementFixtures';
 
-const head = (bytes: Uint8Array) => bytes.subarray(0, PART_10_HEADER_LENGTH);
+const head = (bytes: Uint8Array) => bytes.subarray(0, LAYOUT_HEAD_LENGTH);
+const withPrefix = (bytes: Uint8Array) =>
+  concatBytes([buildSlice().subarray(0, 132), bytes]);
 
 describe('sniffDicomLayout', () => {
   it('reads a Part 10 file as preamble and file meta information', () => {
@@ -25,21 +34,25 @@ describe('sniffDicomLayout', () => {
     });
   });
 
-  it('assumes explicit VR little endian for a bare data set that spells VRs', () => {
-    expect(sniffDicomLayout(head(stripFileMeta(buildSlice())))).toEqual({
-      preamble: false,
-      fileMeta: false,
-      transferSyntaxUid: EXPLICIT_VR_LITTLE_ENDIAN,
-    });
-  });
+  it.each([false, true])(
+    'reads a bare data set as having no file meta information (implicit: %s)',
+    (implicitVr) => {
+      expect(
+        sniffDicomLayout(head(stripFileMeta(buildSlice({ implicitVr }))))
+      ).toEqual({ preamble: false, fileMeta: false });
+    }
+  );
 
-  it('assumes implicit VR little endian for a bare data set that does not', () => {
-    expect(
-      sniffDicomLayout(head(stripFileMeta(buildSlice({ implicitVr: true }))))
-    ).toEqual({
-      preamble: false,
+  it.each([
+    ['an explicit VR data set', stripFileMeta(buildSlice())],
+    [
+      'file meta written in implicit VR',
+      toImplicitVr(stripPreamble(buildSlice())),
+    ],
+  ])('reads a DICM prefix followed by %s as having no file meta', (_, rest) => {
+    expect(sniffDicomLayout(head(withPrefix(rest)))).toEqual({
+      preamble: true,
       fileMeta: false,
-      transferSyntaxUid: IMPLICIT_VR_LITTLE_ENDIAN,
     });
   });
 
@@ -59,11 +72,12 @@ describe('sniffDicomLayout', () => {
       [0x03, 0x00, 0x10, 0x00, 0x10, 0x00, 0x00, 0x00],
     ],
   ])('reads a bare implicit VR data set that opens with %s', (_case, bytes) => {
-    expect(sniffDicomLayout(new Uint8Array(bytes))).toEqual({
+    const opening = new Uint8Array(bytes);
+    expect(sniffDicomLayout(opening)).toEqual({
       preamble: false,
       fileMeta: false,
-      transferSyntaxUid: IMPLICIT_VR_LITTLE_ENDIAN,
     });
+    expect(dataSetSyntax(undefined, opening)).toBe(IMPLICIT_VR_LITTLE_ENDIAN);
   });
 
   it.each([
@@ -77,4 +91,60 @@ describe('sniffDicomLayout', () => {
   ])('rejects %s', (_case, bytes) => {
     expect(() => sniffDicomLayout(bytes)).toThrow(/Not DICOM/);
   });
+
+  it('rejects a DICM prefix followed by noise', () => {
+    expect(() =>
+      sniffDicomLayout(withPrefix(new Uint8Array(64).fill(0x41)))
+    ).toThrow(/Not DICOM/);
+  });
+});
+
+describe('dataSetSyntax', () => {
+  const openings = {
+    explicit: stripFileMeta(buildSlice()),
+    implicit: stripFileMeta(buildSlice({ implicitVr: true })),
+  };
+
+  it.each([
+    {
+      named: undefined,
+      first: 'explicit',
+      expected: EXPLICIT_VR_LITTLE_ENDIAN,
+    },
+    {
+      named: undefined,
+      first: 'implicit',
+      expected: IMPLICIT_VR_LITTLE_ENDIAN,
+    },
+    {
+      named: EXPLICIT_VR_LITTLE_ENDIAN,
+      first: 'explicit',
+      expected: EXPLICIT_VR_LITTLE_ENDIAN,
+    },
+    {
+      named: EXPLICIT_VR_LITTLE_ENDIAN,
+      first: 'implicit',
+      expected: IMPLICIT_VR_LITTLE_ENDIAN,
+    },
+    {
+      named: IMPLICIT_VR_LITTLE_ENDIAN,
+      first: 'explicit',
+      expected: EXPLICIT_VR_LITTLE_ENDIAN,
+    },
+    {
+      named: EXPLICIT_VR_BIG_ENDIAN,
+      first: 'implicit',
+      expected: EXPLICIT_VR_BIG_ENDIAN,
+    },
+    {
+      named: '1.2.840.10008.1.2.4.50',
+      first: 'implicit',
+      expected: '1.2.840.10008.1.2.4.50',
+    },
+  ] as const)(
+    'reads a data set named $named whose first element is $first VR as $expected',
+    ({ named, first, expected }) => {
+      expect(dataSetSyntax(named, openings[first])).toBe(expected);
+    }
+  );
 });

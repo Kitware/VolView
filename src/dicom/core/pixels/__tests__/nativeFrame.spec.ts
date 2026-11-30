@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   decodeNativeFrame,
   decodeNativeFrames,
+  packedSample,
   type NativePixelFormat,
 } from '../nativeFrame';
 import type { Palette } from '../palette';
@@ -14,6 +15,7 @@ const mono = (overrides: Partial<NativePixelFormat>): NativePixelFormat => ({
   planar: false,
   bitsAllocated: 16,
   bitsStored: 16,
+  highBit: (overrides.bitsStored ?? 16) - 1,
   signed: false,
   littleEndian: true,
   rescaleSlope: 1,
@@ -365,6 +367,29 @@ describe('decodeNativeFrames', () => {
     ).toThrow('Pixel Data holds 8 bits; its frames need 10');
   });
 
+  it.each([
+    [
+      'moves samples High Bit places at the top of their words down',
+      [0x1230, 0x0010, 0xfff0, 0x0020],
+      [0x123, 0x001, 0xfff, 0x002],
+    ],
+    [
+      'reads the low bits of every frame where any word has them set',
+      [0x1230, 0x0010, 0x0020, 0x0ff1],
+      [0x230, 0x010, 0x020, 0xff1],
+    ],
+  ])('%s', (_name, words, samples) => {
+    const format = mono({ columns: 2, bitsStored: 12, highBit: 15 });
+
+    const pixels = decodeNativeFrames(
+      littleEndian16(words),
+      [format, format],
+      Uint16Array
+    );
+
+    expect(Array.from(pixels.data)).toEqual(samples);
+  });
+
   it('rescales each frame by its own format and ranges them together', () => {
     const pixels = decodeNativeFrames(
       littleEndian16([1, 2, 3, 4]),
@@ -377,5 +402,26 @@ describe('decodeNativeFrames', () => {
 
     expect(Array.from(pixels.data)).toEqual([1, 2, 16, 18]);
     expect(pixels.range).toEqual([[1, 18]]);
+  });
+});
+
+describe('packedSample', () => {
+  // Past bit 2^31, where 32 bit operators on the position overflow.
+  const byte = 2 ** 28 + 1;
+
+  it.each([
+    ['1 bit', { [byte]: 0b0110_1000 }, byte * 8 + 5, 1, 1],
+    ['4 bits within a byte', { [byte]: 0b0110_1000 }, byte * 8 + 3, 4, 0b1101],
+    [
+      '12 bits across a byte boundary',
+      { [byte]: 0xbc, [byte + 1]: 0x3a },
+      byte * 8,
+      12,
+      0xabc,
+    ],
+  ])('reads %s far into Pixel Data', (_name, values, start, bits, sample) => {
+    const bytes = { length: byte + 2, ...values };
+
+    expect(packedSample(bytes, start, bits)).toBe(sample);
   });
 });

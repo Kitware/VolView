@@ -3,6 +3,9 @@ import { findElement, readDicomDataset } from '../../metadata/dicomDataset';
 import { getDatasetTag } from '../../metadata/datasetAccess';
 import { sequenceItems } from '../../metadata/functionalGroups';
 import { concatBytes } from '../../utils';
+import { EXPLICIT_VR_LITTLE_ENDIAN } from '../../metadata/dicomLayout';
+import { readInstance } from '../../instance/readInstance';
+import { trackedSource } from '@/tests/byteSourceFixtures';
 import {
   pixelDataStart,
   readHeader,
@@ -51,18 +54,42 @@ const bigEndianItem = (element: number, length: number) => {
 };
 
 describe('streamed header encodings', () => {
-  it('rejects a DICM file whose meta group names no transfer syntax before reading its data set', async () => {
-    const bytes = concatBytes([
-      new Uint8Array(128),
-      encode('DICM'),
-      rawElement(0x0008, 0x0060, 'CS', encode('CT')),
-      rawElement(0x7fe0, 0x0010, 'OW', new Uint8Array(64)),
-    ]);
+  it.each([
+    { name: 'no meta group', meta: new Uint8Array(), fileMeta: false },
+    {
+      name: 'a meta group that names no transfer syntax',
+      meta: rawElement(2, 2, 'UI', encode('1.2.840.10008.5.1.4.1.1.2\0')),
+      fileMeta: true,
+    },
+  ])(
+    'reads a DICM file with $name in the syntax its data set shows, up to Pixel Data',
+    async ({ meta, fileMeta }) => {
+      const modality = rawElement(0x0008, 0x0060, 'CS', encode('CT'));
+      const pixelBytes = 64 * 1024;
+      const bytes = concatBytes([
+        new Uint8Array(128),
+        encode('DICM'),
+        meta,
+        modality,
+        rawElement(0x7fe0, 0x0010, 'OW', new Uint8Array(pixelBytes)),
+      ]);
+      const { source, stats } = trackedSource(bytes, 7);
 
-    await expect(readHeader(bytes, 7)).rejects.toThrow(
-      'the file meta information names no transfer syntax'
-    );
-  });
+      const instance = await readInstance(source, new AbortController().signal);
+
+      const offset = 132 + meta.length + modality.length;
+      expect(getDatasetTag(instance.dataset, '00080060')).toBe('CT');
+      expect(instance.layout).toEqual({ preamble: true, fileMeta });
+      expect(instance.transferSyntaxUid).toBe(EXPLICIT_VR_LITTLE_ENDIAN);
+      expect(instance.pixelData).toEqual({
+        offset,
+        valueOffset: offset + 12,
+        length: pixelBytes,
+        vr: 'OW',
+      });
+      expect(stats.delivered).toBeLessThan(offset + 64);
+    }
+  );
 
   it.each([sequenceItem, undefinedLengthItem])(
     'passes encapsulated icon fragments inside %s to the metadata reader',
@@ -137,23 +164,48 @@ describe('streamed header encodings', () => {
     expect(getDatasetTag(instance.dataset, '00280010')).toBe('4');
   });
 
-  it('reads past a defined-length sequence whose item is Implicit VR in an Explicit VR file', async () => {
-    const item = toImplicitVr(
-      concatBytes([
-        rawElement(0x0008, 0x1150, 'UI', encode('1.2.840.10008.5.1.4.1.1.2\0')),
-        rawElement(0x0008, 0x1155, 'UI', encode('1.2.3\0')),
-      ])
-    );
-    const bytes = syntheticSlice({
-      extraElements: [
+  it.each([
+    {
+      name: 'defined',
+      sequence: (item: Uint8Array) =>
         rawElement(0x0008, 0x1140, 'SQ', sequenceItem(item)),
-        rawElement(0x4008, 0x0103, 'LO', encode('AFTER ')),
-      ],
-    });
-    const instance = await readHeader(bytes, 7);
-    expect(instance.pixelData?.offset).toBe(pixelDataStart(bytes));
-    expect(getDatasetTag(instance.dataset, '40080103')).toBe('AFTER ');
-  });
+    },
+    {
+      name: 'undefined',
+      sequence: (item: Uint8Array) =>
+        undefinedLengthSequence(0x0008, 0x1140, undefinedLengthItem(item)),
+    },
+  ])(
+    'reads a $name-length sequence whose item is Implicit VR in an Explicit VR file',
+    async ({ sequence }) => {
+      const item = toImplicitVr(
+        concatBytes([
+          rawElement(
+            0x0008,
+            0x1150,
+            'UI',
+            encode('1.2.840.10008.5.1.4.1.1.2\0')
+          ),
+          rawElement(0x0008, 0x1155, 'UI', encode('1.2.3\0')),
+        ])
+      );
+      const bytes = syntheticSlice({
+        extraElements: [
+          sequence(item),
+          rawElement(0x4008, 0x0103, 'LO', encode('AFTER ')),
+        ],
+      });
+      const instance = await readHeader(bytes, 7);
+      expect(instance.pixelData?.offset).toBe(pixelDataStart(bytes));
+      expect(getDatasetTag(instance.dataset, '40080103')).toBe('AFTER ');
+      expect(
+        getDatasetTag(
+          sequenceItems(instance.dataset, '00081140')[0],
+          '00081155'
+        )
+      ).toBe('1.2.3');
+    }
+  );
 
   it('reads undefined-length Big Endian items and their following attributes', async () => {
     const sequence = bigEndianElement(

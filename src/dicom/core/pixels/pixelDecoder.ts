@@ -17,14 +17,16 @@ export type DecodedPixels = Readonly<{
    * type; computed from `data` when absent.
    */
   range?: ReadonlyArray<readonly [number, number]>;
+  /** Why the unit's frames past `size[2]` are absent, when its bytes ran out first. */
+  missing?: Error;
 }>;
 
 /** One read and one decode. A whole instance is a unit covering every frame. */
 export type DecodeUnit = Readonly<{
   firstFrame: number;
   frames: number;
-  /** Bytes of the instance's source to read; null for all of them. */
-  range: ByteRange | null;
+  /** Bytes of the instance's source to read; absent for all of them. */
+  range?: ByteRange;
   /**
    * The returned pixels belong to the caller. `bytes` may view a buffer other
    * units share, so transfer it only when it spans its whole buffer.
@@ -65,7 +67,6 @@ export const wholeInstanceDecoder = (
     {
       firstFrame: 0,
       frames: frameCount(instance.dataset),
-      range: null,
       decode: (bytes, signal) => decode({ instance, bytes }, signal),
     },
   ],

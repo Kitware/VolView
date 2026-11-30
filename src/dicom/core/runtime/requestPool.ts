@@ -24,6 +24,11 @@ export class RequestPool {
       throw new Error('Request concurrency must be a positive integer');
   }
 
+  /**
+   * Queues a fetch. Its signal keeps governing the response body, so the
+   * caller aborts it once done reading; until then the request holds its
+   * listeners.
+   */
   fetch = (request: RequestInfo | URL, init?: RequestInit) => {
     const disposal = this.lifetime.signal;
     if (disposal.aborted) return Promise.reject(disposal.reason);
@@ -78,7 +83,7 @@ export class RequestPool {
     while (
       !this.lifetime.signal.aborted &&
       this.inflight.size < this.poolSize &&
-      this.queue.length
+      this.queue.length > 0
     ) {
       this.startRequest(this.queue.shift()!);
     }

@@ -3,14 +3,20 @@ import {
   getDatasetModality,
   getDatasetTag,
 } from '@/src/dicom/core/metadata/datasetAccess';
-import type { DicomDataset } from '@/src/dicom/core/metadata/dicomDataset';
-import { Tags } from '@/src/dicom/core/metadata/dicomTags';
 import {
-  IMPLICIT_VR_LITTLE_ENDIAN,
-  type DicomLayout,
-} from '@/src/dicom/core/metadata/dicomLayout';
+  unreadElements,
+  type DicomDataset,
+} from '@/src/dicom/core/metadata/dicomDataset';
+import { Tags } from '@/src/dicom/core/metadata/dicomTags';
 import type { DicomRuntime } from '@/src/dicom/core/runtime/createDicomRuntime';
 import { isDroppedRadiotherapy } from '@/src/dicom/core/header/readDicomHeader';
+import type { Instance } from '@/src/dicom/core/instance/readInstance';
+import {
+  nativeFramesOverrun,
+  positiveInteger,
+  shapeOf,
+} from '@/src/dicom/core/pixels/frameIndex';
+import { declinedBits } from '@/src/dicom/core/pixels/nativeFrame';
 import { useDicomRuntimeStore } from '@/src/store/dicom-runtime';
 import { Skip } from '@/src/utils/evaluateChain';
 import {
@@ -24,38 +30,39 @@ import { getErrorDetail } from '@/src/utils';
 import { surfaceWarning, useMessageStore } from '@/src/store/messages';
 import { Maybe } from '@/src/types';
 
-// A folder of files that depart from Part 10, or are skipped, for the same
-// reason would raise one notice per file, so each reason is reported once per
-// session.
+// A folder of files that hold an unreadable element, or are skipped, for the
+// same reason would raise one notice per file, so each reason is reported once
+// per session.
 const noticed = new WeakMap<object, Set<string>>();
 
-const noticeOnce = (key: string, title: string, details: string) => {
-  const store = useMessageStore();
-  const seen = noticed.get(store) ?? new Set<string>();
-  noticed.set(store, seen);
-  if (seen.has(key)) return;
-  seen.add(key);
-  surfaceWarning(title, details);
-};
+const noticesOnce =
+  (warn: typeof surfaceWarning) =>
+  (key: string, title: string, details: string) => {
+    const store = useMessageStore();
+    const seen = noticed.get(store) ?? new Set<string>();
+    noticed.set(store, seen);
+    if (seen.has(key)) return;
+    seen.add(key);
+    warn(title, details);
+  };
+type Notice = ReturnType<typeof noticesOnce>;
 
-/**
- * A data set with no file meta information names no transfer syntax, so the
- * one it was read in is an assumption the user should hear about.
- */
-const reportLayout = (name: Maybe<string>, layout: Maybe<DicomLayout>) => {
-  if (!layout || layout.fileMeta) return;
-  const syntax =
-    layout.transferSyntaxUid === IMPLICIT_VR_LITTLE_ENDIAN
-      ? 'Implicit'
-      : 'Explicit';
-  noticeOnce(
-    `assumed-syntax:${syntax}`,
-    'A DICOM file has no file meta information',
-    `${name ?? 'A file'} has no preamble and no file meta information, so it was read ` +
-      `as ${syntax} VR Little Endian. Other files that open the same way ` +
-      'were read the same way without further notice.'
+/** Values held by an element that could not be read fall back to defaults. */
+const reportUnread = (
+  notice: Notice,
+  name: Maybe<string>,
+  dataset: DicomDataset
+) =>
+  unreadElements(dataset).forEach(({ tag, reason }) =>
+    notice(
+      `unread:${tag}`,
+      'A DICOM element could not be read',
+      `${name ?? 'A file'} has (${tag.slice(0, 4)},${tag.slice(4)}) whose ` +
+        `value could not be read (${reason}), so values it holds fall back ` +
+        'to their defaults. Other files like it were read the same way ' +
+        'without further notice.'
+    )
   );
-};
 
 const isDicom = (dataSource: DataSource) =>
   (dataSource.type === 'file' &&
@@ -83,7 +90,7 @@ async function readHeader(dataSource: DataSource, runtime: DicomRuntime) {
   }
 }
 
-/** Why a readable DICOM object is not imported, or null when it holds an image. */
+/** Why a readable DICOM object is not imported, or undefined when it holds an image. */
 function whySkipped(dataset: DicomDataset, name: Maybe<string>) {
   const modality = getDatasetModality(dataset);
   if (isDroppedRadiotherapy(modality))
@@ -101,40 +108,61 @@ function whySkipped(dataset: DicomDataset, name: Maybe<string>) {
       details: `Other files that hold no image${which} are skipped without further notice.`,
     };
   }
-  return null;
+  return undefined;
+}
+
+/** Why an image's header shows it cannot load, or undefined when it can. */
+function whyRefused(instance: Instance) {
+  const { rows, columns, samplesPerPixel, frames } = shapeOf(instance);
+  if (![rows, columns, samplesPerPixel].every(positiveInteger))
+    return 'its Rows, Columns or Samples per Pixel is not a positive integer';
+  // A single frame that runs short still holds its slice's place in a stack.
+  const overrun = frames > 1 ? nativeFramesOverrun(instance) : undefined;
+  if (overrun !== undefined)
+    return `it declares more frames than its Pixel Data holds: ${overrun}`;
+  const bits = declinedBits(instance);
+  if (bits !== undefined) return `its pixels cannot be decoded (${bits})`;
+  return undefined;
 }
 
 /**
- * Reads a DICOM source's header and hands it on as an instance to import later.
+ * Reads a DICOM source's header and hands it on as an instance to import later,
+ * telling the user through `warn` what it could not read or skipped.
  */
-const handleDicom: ImportHandler = async (dataSource) => {
-  if (!isDicom(dataSource)) return Skip;
+export const dicomHandler = (warn = surfaceWarning): ImportHandler => {
+  const notice = noticesOnce(warn);
+  return async (dataSource) => {
+    if (!isDicom(dataSource)) return Skip;
 
-  const name = getDataSourceName(dataSource);
-  const { runtime } = useDicomRuntimeStore();
+    const name = getDataSourceName(dataSource);
+    const { runtime } = useDicomRuntimeStore();
 
-  const instance = await readHeader(dataSource, runtime).catch((error) => {
-    const detail = getErrorDetail(
-      error,
-      'the file could not be parsed as valid DICOM (check browser console for details)'
-    );
-    throw new Error(`Failed to read DICOM tags from ${name}: ${detail}`, {
-      cause: error,
+    const instance = await readHeader(dataSource, runtime).catch((error) => {
+      const detail = getErrorDetail(
+        error,
+        'the file could not be parsed as valid DICOM (check browser console for details)'
+      );
+      throw new Error(`Failed to read DICOM tags from ${name}: ${detail}`, {
+        cause: error,
+      });
     });
-  });
-  reportLayout(name, instance.layout);
 
-  const skipped = whySkipped(instance.dataset, name);
-  if (skipped) {
-    noticeOnce(skipped.key, skipped.title, skipped.details);
-    return asOkayResult(dataSource);
-  }
+    const skipped = whySkipped(instance.dataset, name);
+    if (skipped) {
+      notice(skipped.key, skipped.title, skipped.details);
+      return asOkayResult(dataSource);
+    }
+    const refused = whyRefused(instance);
+    if (refused !== undefined)
+      throw new Error(`Cannot load DICOM file ${name}: ${refused}`);
+    reportUnread(notice, name, instance.dataset);
 
-  // Provenance only needs the URI or file; the instance reads its own bytes.
-  const parent = { ...dataSource };
-  if (parent.type === 'uri') delete parent.fetcher;
+    // Provenance only needs the URI or file; the instance reads its own bytes.
+    const parent = { ...dataSource };
+    if (parent.type === 'uri') delete parent.fetcher;
 
-  return asIntermediateResult([{ type: 'dicom', instance, parent }]);
+    return asIntermediateResult([{ type: 'dicom', instance, parent }]);
+  };
 };
 
-export default handleDicom;
+export default dicomHandler();
