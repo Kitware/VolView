@@ -35,7 +35,6 @@ export function volumeOf(instances: Instance[]) {
       reconstruction: {
         kind: 'irregular',
         reason: 'unreadable-geometry',
-        sliceSpacing: null,
       },
     },
   });

@@ -5,7 +5,7 @@ import {
   singleDecoderTable,
 } from '../decoderTable';
 import { deflatedDecoder } from '../deflatedDecoder';
-import { nativeFrameDecoder } from '../nativeFrame';
+import { createNativeFrameDecoder } from '../nativeFrame';
 import { wholeInstanceDecoder, type PixelDecoder } from '../pixelDecoder';
 import { pixelInstance } from './pixelFixture';
 
@@ -14,6 +14,7 @@ const undecoded = (name: string) =>
     throw new Error('not decoded in these tests');
   });
 const codecs = {
+  native: createNativeFrameDecoder(),
   htj2k: undecoded('HTJ2K'),
   jpeg: undecoded('JPEG'),
   jpegLossless: undecoded('JPEG Lossless'),
@@ -29,16 +30,14 @@ const declining = (name: string, reason: string): PixelDecoder => ({
 });
 
 describe('planDecode', () => {
-  it('plans a native unit per frame for an uncompressed instance it reproduces', async () => {
+  it('plans native units of whole frames for an uncompressed instance it reproduces', async () => {
     const { instance } = await pixelInstance({ frames: 3 });
 
     const plan = planDecode(table, instance, Uint16Array);
 
-    expect('decoder' in plan && plan.decoder).toBe(nativeFrameDecoder);
+    expect('decoder' in plan && plan.decoder).toBe(codecs.native);
     expect('units' in plan && plan.units).toMatchObject([
-      { firstFrame: 0, frames: 1 },
-      { firstFrame: 1, frames: 1 },
-      { firstFrame: 2, frames: 1 },
+      { firstFrame: 0, frames: 3 },
     ]);
   });
 
@@ -64,7 +63,6 @@ describe('planDecode', () => {
       expect(
         planDecode(table, { ...instance, transferSyntaxUid }, Uint16Array)
       ).toMatchObject({ decoder: own });
-      expect(table.byTransferSyntax.get(transferSyntaxUid)).toHaveLength(1);
     }
   );
 
@@ -80,7 +78,7 @@ describe('planDecode', () => {
       'Known transfer syntax JPEG XL (1.2.840.10008.1.2.4.112)',
     ],
     ['an unlisted syntax', '1.2.3.4', 'Transfer syntax 1.2.3.4'],
-    ['a missing syntax', null, 'Transfer syntax unknown'],
+    ['a missing syntax', undefined, 'Transfer syntax unknown'],
   ])('says %s has no decoder', async (_name, transferSyntaxUid, what) => {
     const { instance } = await pixelInstance();
 
@@ -95,38 +93,18 @@ describe('planDecode', () => {
     );
   });
 
-  it('takes the first candidate that accepts, in the order listed', async () => {
-    const { instance } = await pixelInstance();
-    const first = wholeInstanceDecoder('First', () => {
-      throw new Error('unused');
-    });
-    const second = wholeInstanceDecoder('Second', () => {
-      throw new Error('unused');
-    });
-    const ordered = {
-      ...singleDecoderTable(first),
-      fallback: [declining('Picky', 'not today'), first, second],
-    };
-
-    expect(planDecode(ordered, instance, Uint16Array)).toMatchObject({
-      decoder: first,
-    });
-  });
-
-  it('says why every candidate declined', async () => {
+  it('says why the decoder declined, not that the syntax has no decoder', async () => {
     const { instance } = await pixelInstance();
     const syntax = instance.transferSyntaxUid!;
     const picky = {
       ...table,
-      byTransferSyntax: new Map([
-        [syntax, [declining('A', 'too big'), declining('B', 'too small')]],
-      ]),
+      byTransferSyntax: new Map([[syntax, declining('Picky', 'too big')]]),
     };
 
     const plan = planDecode(picky, instance, Uint16Array);
 
     expect('error' in plan && plan.error.message).toBe(
-      'Known transfer syntax Explicit VR Little Endian (1.2.840.10008.1.2.1) has no decoder: A declined (too big); B declined (too small)'
+      'Known transfer syntax Explicit VR Little Endian (1.2.840.10008.1.2.1): Picky declined (too big)'
     );
   });
 

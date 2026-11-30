@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { allocateVolume } from '../allocateVolume';
-import { allocated, pixelSlice } from './volumeFixture';
+import {
+  allocated,
+  PIXELS_PER_SLICE,
+  pixelSlice,
+  sliceValues,
+} from './volumeFixture';
 import { plannedUpdate } from '@/tests/dicomVolumeFixtures';
 import { readHeader } from '@/tests/dicomSourceFixtures';
 import { nativePixelDicom } from '@/tests/nativePixelDicom';
@@ -48,17 +53,12 @@ describe('allocateVolume', () => {
     }
   );
 
-  it('rejects a lone native instance declaring more frames than its Pixel Data holds', async () => {
-    const instance = await readHeader(
-      nativePixelDicom({
-        rows: 1,
-        columns: 1,
-        extra: [{ tag: 0x00280008, vr: 'IS', value: '40000000' }],
-      })
-    );
-    expect(() => allocateVolume(plannedUpdate([instance]))).toThrow(
-      'declares more frames than its Pixel Data holds: Pixel Data holds 2 bytes; its frames need 80000000'
-    );
+  it('allocates a lone single frame whose Pixel Data runs short, leaving decode to fail', async () => {
+    const instance = await readHeader(nativePixelDicom({ heldRows: 2 }));
+
+    const volume = allocateVolume(plannedUpdate([instance]));
+
+    expect(volume.dimensions).toEqual([3, 5, 1]);
   });
 
   it('allocates a lone chroma subsampled instance, whose frames hold two bytes per pixel', async () => {
@@ -79,6 +79,16 @@ describe('allocateVolume', () => {
 
     expect(volume.dimensions).toEqual([4, 4, 1]);
     expect(volume.components).toBe(3);
+  });
+
+  it('keeps the decoded slices of an instance whose copy was supplied again', () => {
+    const previous = allocated([pixelSlice(0), pixelSlice(1)]);
+    previous.data.fill(7, 0, PIXELS_PER_SLICE);
+    previous.loaded[0] = 1;
+
+    const volume = allocated([pixelSlice(0), pixelSlice(1)], previous);
+
+    expect(sliceValues(volume)).toEqual([7, undefined]);
   });
 
   it('keeps an irregular stack in order', () => {
@@ -112,6 +122,12 @@ describe('allocateVolume', () => {
       name: 'applies a calibrated region as display spacing',
       region: { deltaX: '0.01', deltaY: '0.02', unitsX: '3', unitsY: '3' },
       spacing: [0.1, 0.2],
+      warnings: [],
+    },
+    {
+      name: 'takes the magnitude of a negative delta',
+      region: { deltaX: '-0.05', deltaY: '0.125', unitsX: '3', unitsY: '3' },
+      spacing: [0.5, 1.25],
       warnings: [],
     },
     {

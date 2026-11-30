@@ -5,7 +5,7 @@ import {
   asLoadableResult,
   asOkayResult,
 } from '@/src/io/import/common';
-import { useMessageStore } from '@/src/store/messages';
+import type { ErrorOptions } from '@/src/store/messages';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 
@@ -15,7 +15,10 @@ import {
   type VolumeInfo,
   useDICOMStore,
 } from '@/src/store/datasets-dicom';
-import { useDicomWebStore } from '@/src/store/dicom-web/dicom-web-store';
+import {
+  isDownloadable,
+  useDicomWebStore,
+} from '@/src/store/dicom-web/dicom-web-store';
 
 const patient: PatientInfo = {
   PatientID: 'patient-1',
@@ -43,7 +46,6 @@ function volume(VolumeID: string, SeriesInstanceUID: string): VolumeInfo {
     SeriesDescription: '',
     WindowLevel: '',
     WindowWidth: '',
-    PhotometricInterpretation: 'MONOCHROME2',
     kind: 'volume',
   };
 }
@@ -82,16 +84,14 @@ describe('DICOMweb loaded-series tracking', () => {
     });
   });
 
-  it('allows downloading a padded series UID after its final volume is deleted', () => {
+  it('allows downloading a padded series UID again once any of its volumes is deleted', () => {
     const store = useDICOMStore();
     const remote = useDicomWebStore();
     store._updateDatabase(patient, study, volume('first', '1.2.3 '));
     store._updateDatabase(patient, study, volume('second', '1.2.3\0'));
     remote.volumes['1.2.3'] = { state: 'Done', loaded: 2, total: 2 };
     store.deleteVolume('first');
-    expect(remote.volumes['1.2.3'].state).toBe('Done');
-    store.deleteVolume('second');
-    expect(remote.volumes['1.2.3'].state).toBe('Remote');
+    expect(isDownloadable(remote.volumes['1.2.3'])).toBe(true);
   });
 });
 
@@ -125,6 +125,19 @@ describe('unsupported DICOMweb downloads', () => {
     await store.downloadVolume('series-uid', retrieve, importSources);
     expect(retrieve).toHaveBeenCalledTimes(2);
   });
+
+  it('leaves the skip warning as the only notice when every result was skipped', async () => {
+    const { store } = remoteSeries();
+    const errors: string[] = [];
+    await store.downloadVolume(
+      'series-uid',
+      async () => [new File([], 'sr.dcm')],
+      async (sources: Parameters<typeof asOkayResult>[0][]) =>
+        sources.map(asOkayResult),
+      (title) => errors.push(title)
+    );
+    expect(errors).toEqual([]);
+  });
 });
 
 describe('partly failed DICOMweb downloads', () => {
@@ -144,17 +157,45 @@ describe('partly failed DICOMweb downloads', () => {
       asErrorResult(new Error('worse.dcm is not DICOM'), worse),
     ];
 
-    await store.downloadVolume('series-uid', retrieve, importSources);
+    const errors: Array<[string, ErrorOptions]> = [];
+    await store.downloadVolume(
+      'series-uid',
+      retrieve,
+      importSources,
+      (title, options) => errors.push([title, options])
+    );
 
     expect(store.volumes['series-uid'].state).toBe('Done');
     expect(select).toHaveBeenCalledWith('volume-1');
-    expect(useMessageStore().messages).toEqual([
-      expect.objectContaining({
-        title: expect.stringMatching(/^2 of .* may be incomplete/),
-        options: expect.objectContaining({
+    expect(errors).toEqual([
+      [
+        expect.stringMatching(/^2 of .* may be incomplete/),
+        expect.objectContaining({
           details: 'bad.dcm is not DICOM\nworse.dcm is not DICOM',
         }),
-      }),
+      ],
     ]);
+  });
+
+  it('counts every file of a failed collection', async () => {
+    const { store } = remoteSeries();
+    const retrieve = async () =>
+      ['good.dcm', 'a.dcm', 'b.dcm', 'c.dcm'].map((name) => new File([], name));
+    const importSources = async ([good, ...failed]: Parameters<
+      typeof asOkayResult
+    >[0][]) => [
+      asLoadableResult('volume-1', good, 'image'),
+      asErrorResult(new Error('No instance declares Bits Stored'), {
+        type: 'collection',
+        sources: failed,
+      }),
+    ];
+
+    const titles: string[] = [];
+    await store.downloadVolume('series-uid', retrieve, importSources, (title) =>
+      titles.push(title)
+    );
+
+    expect(titles).toEqual([expect.stringMatching(/^3 of /)]);
   });
 });

@@ -1,6 +1,5 @@
 import type { Instance } from '../instance/readInstance';
-import type { ByteRange } from '../source/byteSource';
-import { getDatasetTag } from '../metadata/datasetAccess';
+import { getDatasetTag, getDatasetText } from '../metadata/datasetAccess';
 import {
   DEFLATED_EXPLICIT_VR_LITTLE_ENDIAN,
   EXPLICIT_VR_BIG_ENDIAN,
@@ -8,7 +7,7 @@ import {
   IMPLICIT_VR_LITTLE_ENDIAN,
 } from '../metadata/dicomLayout';
 import { Tags } from '../metadata/dicomTags';
-import { numberOr, trimDicomPadding } from '../utils';
+import { numberOr } from '../utils';
 import { frameCount } from './pixelDecoder';
 
 /** Transfer syntaxes whose Pixel Data is a plain run of fixed-size frames. */
@@ -19,13 +18,14 @@ const NATIVE_ENCODINGS: ReadonlyMap<string, { littleEndian: boolean }> =
     [EXPLICIT_VR_BIG_ENDIAN, { littleEndian: false }],
   ]);
 
-/** Where each frame's bytes live, for native encodings. */
+/** Where the frames' bytes live, for native encodings: back to back from `start`. */
 type FrameIndex =
   | Readonly<{
       kind: 'indexed';
       littleEndian: boolean;
       frameLength: number;
-      frames: readonly ByteRange[];
+      frames: number;
+      start: number;
     }>
   | Readonly<{ kind: 'unindexed'; detail: string }>;
 
@@ -46,7 +46,7 @@ export const shapeOf = ({ dataset }: Instance) => {
   };
 };
 
-const positiveInteger = (value: number) =>
+export const positiveInteger = (value: number) =>
   Number.isSafeInteger(value) && value > 0;
 
 /** Bytes one uncompressed frame of this shape takes. */
@@ -79,9 +79,7 @@ export const ONE_SAMPLE_PHOTOMETRICS = [
  */
 export function storedPhotometric(instance: Instance) {
   const { dataset, pixelData, transferSyntaxUid } = instance;
-  const declared = trimDicomPadding(
-    getDatasetTag(dataset, Tags.PhotometricInterpretation) ?? ''
-  );
+  const declared = getDatasetText(dataset, Tags.PhotometricInterpretation);
   const { rows, columns, samplesPerPixel, frames } = shapeOf(instance);
   if (samplesPerPixel === 1)
     return ONE_SAMPLE_PHOTOMETRICS.includes(declared)
@@ -114,7 +112,7 @@ function nativeLayout(instance: Instance): NativeLayout | FrameIndex {
     return unindexed(
       `Transfer syntax ${transferSyntaxUid} is not indexable without a codec`
     );
-  if (pixelData.length === null)
+  if (pixelData.length === undefined)
     return unindexed('Pixel Data has undefined length');
   const photometricInterpretation = storedPhotometric(instance);
   if (/^YBR_(FULL_420|PARTIAL_42[02])$/.test(photometricInterpretation))
@@ -149,16 +147,16 @@ const overrun = ({ frameLength, frames, length }: NativeLayout) => {
   const needed = frameLength * frames;
   return needed > length
     ? `Pixel Data holds ${length} bytes; its frames need ${needed}`
-    : null;
+    : undefined;
 };
 
-/** Why a native instance's Pixel Data is too short for its declared frames, or null. */
+/** Why a native instance's Pixel Data is too short for its declared frames, if it is. */
 export function nativeFramesOverrun(instance: Instance) {
   const layout = nativeLayout(instance);
-  return layout.kind === 'native' ? overrun(layout) : null;
+  return layout.kind === 'native' ? overrun(layout) : undefined;
 }
 
-/** Byte ranges of every frame, from the header alone. */
+/** Where every frame's bytes are, from the header alone. */
 export function indexFrames(instance: Instance): FrameIndex {
   const layout = nativeLayout(instance);
   if (layout.kind !== 'native') return layout;
@@ -170,9 +168,7 @@ export function indexFrames(instance: Instance): FrameIndex {
     kind: 'indexed',
     littleEndian,
     frameLength,
-    frames: Array.from({ length: frames }, (_, frame) => {
-      const start = valueOffset + frame * frameLength;
-      return { start, end: start + frameLength };
-    }),
+    frames,
+    start: valueOffset,
   };
 }

@@ -9,9 +9,8 @@ import { useLayersStore } from '@/src/store/datasets-layers';
 import { useModelStore } from '@/src/store/datasets-models';
 import { useViewConfigStore } from '@/src/store/view-configs';
 import { useImageStatsStore } from '@/src/store/image-stats';
-import { getDatasetTag } from '@/src/dicom/core/metadata/datasetAccess';
+import { getDatasetText } from '@/src/dicom/core/metadata/datasetAccess';
 import { Tags } from '@/src/dicom/core/metadata/dicomTags';
-import { trimDicomPadding } from '@/src/dicom/core/utils';
 import type { Instance } from '@/src/dicom/core/instance/readInstance';
 
 export const DataType = {
@@ -24,10 +23,8 @@ interface LoadedData {
   dataSource: DataSource;
 }
 
-function dicomInstanceIdentity(instance: Instance): string | undefined {
-  const sopInstanceUID = trimDicomPadding(
-    getDatasetTag(instance.dataset, Tags.SOPInstanceUID) ?? ''
-  );
+function dicomInstanceIdentity(instance: Instance) {
+  const sopInstanceUID = getDatasetText(instance.dataset, Tags.SOPInstanceUID);
   return sopInstanceUID ? `dicom:${sopInstanceUID}` : undefined;
 }
 
@@ -64,10 +61,10 @@ const preferRemote = (incoming: DataSource, kept: DataSource) =>
   isRemoteDataSource(incoming) && !isRemoteDataSource(kept);
 
 /**
- * The incoming collection names every member the dataset now covers, so it
- * decides membership: a member the dataset no longer holds (moved to a sibling
- * volume by a replan) is dropped. The existing collection only contributes a
- * retained copy of a member unless the incoming source adds remote provenance.
+ * The incoming collection names the copy of every member the dataset now
+ * reads, so it decides membership and provenance: a member the dataset no
+ * longer holds (moved to a sibling volume by a replan) is dropped. The existing
+ * collection only contributes remote provenance the incoming copy lacks.
  */
 function mergeCollectionSources(
   existing: DataSource,
@@ -107,7 +104,7 @@ function mergeCollectionSources(
 
     const prior = priorByIdentity.get(identity);
     indexByIdentity.set(identity, merged.length);
-    merged.push(prior && !preferRemote(source, prior) ? prior : source);
+    merged.push(prior && preferRemote(prior, source) ? prior : source);
   });
 
   return { type: 'collection', sources: merged };
@@ -313,9 +310,10 @@ export const useDatasetStore = defineStore('dataset', () => {
   function addDataSources(sources: Array<LoadedData>) {
     // Re-importing the same data yields the same dataID (e.g. the same DICOM
     // series dragged in twice). Keep one dataset entry and let the incoming
-    // collection, which names every member the volume now holds, decide its
-    // provenance. Duplicate DICOM instances are keyed by SOP Instance UID,
-    // preferring remote provenance when both local and remote forms exist.
+    // collection, which names the copy of every member the volume now reads,
+    // decide its provenance. Duplicate DICOM instances are keyed by SOP
+    // Instance UID, preferring remote provenance when both local and remote
+    // forms exist.
     const byId = new Map(loadedData.value.map((d) => [d.dataID, d]));
     sources.forEach((d) => {
       const existing = byId.get(d.dataID);

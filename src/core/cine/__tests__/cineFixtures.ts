@@ -1,5 +1,5 @@
 import { datasetFromTags } from '@/tests/dicomDataset';
-import { fromBlob } from '@/src/dicom/core/source/byteSource';
+import { fromBlob, type ByteSource } from '@/src/dicom/core/source/byteSource';
 import {
   SOP_CLASS_ULTRASOUND_MULTIFRAME,
   Tags,
@@ -64,10 +64,30 @@ export const cineInstance = (
     pixelData: {
       offset: 0,
       valueOffset: 0,
-      length: transferSyntaxUid === TS_JPEG_BASELINE ? null : pixels.length,
+      length:
+        transferSyntaxUid === TS_JPEG_BASELINE ? undefined : pixels.length,
       vr: 'OB',
     },
   });
+};
+
+/** A clip whose first pixel read fails and whose later reads succeed. */
+export const offlineOnce = () => {
+  const pixels = fromBlob(
+    new Blob([Uint8Array.from([9, 9, 9, 9, 8, 8, 8, 8])])
+  );
+  let reads = 0;
+  const source: ByteSource = {
+    read: (signal, range) => {
+      reads += 1;
+      if (reads === 1)
+        return new ReadableStream({
+          start: (controller) => controller.error(new Error('offline')),
+        });
+      return pixels.read(signal, range);
+    },
+  };
+  return { ...cineInstance(), source };
 };
 
 /**

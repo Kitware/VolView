@@ -2,9 +2,12 @@ import { Tags } from '@/src/dicom/core/metadata/dicomTags';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 
-import { useImageCacheStore } from '@/src/store/image-cache';
 import { untilLoaded } from '@/src/composables/untilLoaded';
-import { useDICOMStore, getDisplayName } from '@/src/store/datasets-dicom';
+import {
+  useDICOMStore,
+  getDisplayName,
+  type ImportInstancesResult,
+} from '@/src/store/datasets-dicom';
 import {
   ALLOCATION_FAILURE,
   cineFor,
@@ -14,14 +17,13 @@ import {
   onlyId,
   SERIES_UID,
   sliceFor,
+  sliceValues,
+  sopOf,
   splitting,
-  STUDY_UID,
   unallocatableFor,
 } from '@/src/store/__tests__/dicomImportFixtures';
 
-const cachedIds = () => Object.keys(useImageCacheStore().imageById);
-
-/** Loads the pair a later batch splits into two fresh collections. */
+/** Loads the pair a later batch would split. */
 const loadSplittablePair = () => {
   const instances = splitting();
   const loaded = imageFactory();
@@ -34,37 +36,37 @@ const loadSplittablePair = () => {
   return { ...instances, store, loaded, id };
 };
 
-/** Loads and decodes one slice, then fails a batch that grows it and adds a scout. */
-const growAndFail = async () => {
+const failedSops = ({ failures }: ImportInstancesResult) =>
+  failures.map(({ instances }) => instances.map(sopOf));
+
+/** Loads and decodes one slice, then fails a batch that would grow it. */
+const failBesideLoaded = async () => {
   const { created, createImage } = imageFactory();
   const store = useDICOMStore();
   const first = sliceFor({ sop: 'a', z: 0 });
   const id = onlyId(store.importInstances([first], { createImage }));
   await untilLoaded(id);
-  const shown = created[0].getVtkImageData();
 
-  expect(
-    onlyFailure(
-      store.importInstances(
-        [sliceFor({ sop: 'b', z: 1 }), unallocatableFor({ sop: 'scout' })],
-        { createImage }
-      )
-    )
-  ).toMatch(ALLOCATION_FAILURE);
+  const second = sliceFor({ sop: 'b', z: 1 });
+  const result = store.importInstances(
+    [second, unallocatableFor({ sop: 'scout', z: 3 })],
+    { createImage }
+  );
+  expect(onlyFailure(result)).toMatch(ALLOCATION_FAILURE);
+  expect(failedSops(result)).toEqual([['b', 'scout']]);
 
-  return { store, id, first, created, shown };
+  return { store, id, first, second, created, createImage, result };
 };
 
-describe('DICOM store atomic series commit', () => {
+describe('DICOM store series commit', () => {
   beforeEach(() => {
     setActivePinia(createPinia());
   });
 
-  it('commits nothing for a series when one of its collections fails to allocate', () => {
+  it('publishes nothing of a series one of whose collections fails to allocate', () => {
     const { created, createImage } = imageFactory();
-    const store = useDICOMStore();
 
-    const result = store.importInstances(
+    const result = useDICOMStore().importInstances(
       [
         unallocatableFor({ sop: 'scout' }),
         sliceFor({ sop: 'a', z: 0 }),
@@ -74,131 +76,80 @@ describe('DICOM store atomic series commit', () => {
     );
 
     expect(onlyFailure(result)).toMatch(ALLOCATION_FAILURE);
+    expect(failedSops(result)).toEqual([['scout', 'a', 'b']]);
     expect(result.volumes).toEqual({});
-
     expect(created).toEqual([]);
-    expect(cachedIds()).toEqual([]);
-    expect(store.volumeInfo).toEqual({});
-    expect(store.volumeStudy).toEqual({});
-    expect(store.studyVolumes).toEqual(new Map());
-    expect(store.studyInfo).toEqual(new Map());
-    expect(store.patientInfo).toEqual(new Map());
-    expect(store.patientStudies).toEqual(new Map());
   });
 
-  it('leaves a displayed volume and its pixels unchanged when its growth fails', async () => {
-    const { store, id, first, created, shown } = await growAndFail();
+  it('leaves a displayed volume and its decoded pixels as they were when a batch of its series fails', async () => {
+    const { first, created, result } = await failBesideLoaded();
 
+    expect(result.volumes).toEqual({});
     expect(created).toHaveLength(1);
     expect(created[0].getInstances()).toEqual([first]);
-    expect(created[0].getVtkImageData()).toBe(shown);
-    expect(shown.isDeleted()).toBe(false);
-    expect(Array.from(shown.getPointData().getScalars().getData())).toEqual(
-      Array(16).fill(1)
+    expect(sliceValues(created[0])).toEqual([1]);
+  });
+
+  it('grows a volume a failed batch left as it was on a later import', async () => {
+    const { id, first, second, created, createImage, store } =
+      await failBesideLoaded();
+
+    const corrected = sliceFor({ sop: 'scout', rows: '8' });
+    const result = store.importInstances([second, corrected], { createImage });
+
+    // Identity, not shape: the failed batch must not pin the instances it brought.
+    expect(result.failures).toEqual([]);
+    expect(result.volumes[id]).toEqual([first, second]);
+    // The first slice is carried across, not decoded again.
+    expect(sliceValues(created[0])).toEqual([1, 0]);
+    expect(created.map((image) => image.getInstances())).toEqual([
+      [first, second],
+      [corrected],
+    ]);
+  });
+
+  it('keeps a loaded volume whole when a batch that would split it fails', () => {
+    const { store, loaded, zero, one, two, three } = loadSplittablePair();
+
+    const result = store.importInstances(
+      [zero, two, unallocatableFor({ sop: 'scout' })],
+      { createImage: imageFactory().createImage }
     );
-    expect(cachedIds()).toEqual([id]);
-    expect(store.volumeInfo[id].NumberOfSlices).toBe(1);
-    expect(store.studyVolumes.get(STUDY_UID)).toEqual([id]);
+
+    expect(onlyFailure(result)).toMatch(ALLOCATION_FAILURE);
+    expect(failedSops(result)).toEqual([['sop-0', 'sop-2', 'scout']]);
+    expect(result.volumes).toEqual({});
+    expect(loaded.created[0].getInstances()).toEqual([one, three]);
   });
 
-  it('lets the next import of the series commit after a failed batch', async () => {
-    const { store, id, first, created } = await growAndFail();
-
-    const retry = imageFactory();
-    const corrected = sliceFor({ sop: 'b', z: 1 });
-    const scout = sliceFor({ sop: 'scout', rows: '8' });
-    const result = store.importInstances([corrected, scout], {
-      createImage: retry.createImage,
-    });
-
-    // The unchanged key keeps its ID, and only the scout needs a new image.
-    const ids = Object.keys(result.volumes);
-    expect(ids).toHaveLength(2);
-    expect(ids).toContain(id);
-    expect(retry.created).toHaveLength(1);
-
-    const scoutId = ids.find((other) => other !== id)!;
-    // Identity, not shape: the failed batch must not pin the instance it brought.
-    expect(result.volumes[id]).toEqual([first, corrected]);
-    expect(result.volumes[id][1]).toBe(corrected);
-    expect(result.volumes[scoutId]).toEqual([scout]);
-    expect(created[0].getInstances()[1]).toBe(corrected);
-    expect(store.volumeInfo[id].NumberOfSlices).toBe(2);
-    expect(store.volumeInfo[scoutId].NumberOfSlices).toBe(1);
-  });
-
-  it('keeps a dissolved volume when the split that dissolves it fails', () => {
-    const { store, id, zero, two, loaded } = loadSplittablePair();
-
-    const failing = imageFactory();
-    expect(
-      onlyFailure(
-        store.importInstances([zero, two, unallocatableFor({ sop: 'scout' })], {
-          createImage: failing.createImage,
-        })
-      )
-    ).toMatch(ALLOCATION_FAILURE);
-
-    expect(cachedIds()).toEqual([id]);
-    expect(store.volumeInfo[id].NumberOfSlices).toBe(2);
-    expect(store.studyVolumes.get(STUDY_UID)).toEqual([id]);
-    expect(membersOf(loaded.created[0])).toEqual(['sop-1', 'sop-3']);
-    expect(failing.created).toEqual([]);
-  });
-
-  it('hands a dissolved volume to the given removal', () => {
-    const { store, id, zero, two } = loadSplittablePair();
-    const removed: string[] = [];
-
-    store.importInstances([zero, two], {
-      createImage: imageFactory().createImage,
-      removeDissolved: (dissolved) => removed.push(dissolved),
-    });
-
-    expect(removed).toEqual([id]);
-    // The removal is the caller's whole, so the store evicted nothing itself.
-    expect(cachedIds()).toContain(id);
-    expect(store.volumeInfo[id]).toBeDefined();
-  });
-
-  it('removes the dissolved volume once the split commits', () => {
-    const { store, id, zero, one, two, three } = loadSplittablePair();
+  it('keeps a loaded volume whole when a later import would split it', () => {
+    const { store, loaded, id, zero, one, two, three } = loadSplittablePair();
+    const volume = loaded.created[0].getVolume();
 
     const result = store.importInstances([zero, two], {
-      createImage: imageFactory().createImage,
+      createImage: loaded.createImage,
     });
 
-    const ids = Object.keys(result.volumes);
-    expect(ids).toHaveLength(2);
-    expect(ids).not.toContain(id);
-    expect(store.volumeInfo[id]).toBeUndefined();
-    expect(cachedIds().sort()).toEqual([...ids].sort());
-    expect(store.studyVolumes.get(STUDY_UID)!.sort()).toEqual([...ids].sort());
-    expect(ids.map((each) => store.volumeInfo[each].NumberOfSlices)).toEqual([
-      2, 2,
+    expect(result.volumes[id]).toEqual([one, three]);
+    expect(loaded.created).toHaveLength(3);
+    expect(loaded.created[0].getVolume()).toBe(volume);
+    expect(loaded.created[0].getInstances()).toEqual([one, three]);
+    expect(loaded.created.slice(1).map(membersOf).sort()).toEqual([
+      ['sop-0'],
+      ['sop-2'],
     ]);
-    // Each half carries the provenance of the member it inherited.
-    expect(Object.values(result.volumes)).toContainEqual([zero, one]);
-    expect(Object.values(result.volumes)).toContainEqual([two, three]);
   });
 
-  it('registers no cine image when a sibling collection fails', () => {
+  it('publishes no cine clip of a series batch that fails', () => {
     const { createImage } = imageFactory();
-    const store = useDICOMStore();
 
-    expect(
-      onlyFailure(
-        store.importInstances(
-          [cineFor('cine'), unallocatableFor({ sop: 'scout' })],
-          { createImage }
-        )
-      )
-    ).toMatch(ALLOCATION_FAILURE);
+    const result = useDICOMStore().importInstances(
+      [cineFor('cine'), unallocatableFor({ sop: 'scout' })],
+      { createImage }
+    );
 
-    // A cine clip is planned like any other collection: it reaches no store alone.
-    expect(cachedIds()).toEqual([]);
-    expect(store.volumeInfo).toEqual({});
-    expect(store.studyVolumes).toEqual(new Map());
+    expect(failedSops(result)).toEqual([['cine', 'scout']]);
+    expect(result.volumes).toEqual({});
   });
 });
 

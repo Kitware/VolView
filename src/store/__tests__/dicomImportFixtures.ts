@@ -21,6 +21,7 @@ import type { ImportInstancesResult } from '@/src/store/datasets-dicom';
 export const SERIES_UID = '1.2.826.0.1.3680043.9.7';
 export const OTHER_SERIES_UID = '1.2.826.0.1.3680043.9.8';
 export const STUDY_UID = '1.2.826.0.1.3680043.9.1';
+export const PATIENT_ID = 'patient-1';
 
 type SliceOptions = {
   sop: string;
@@ -47,7 +48,7 @@ export function sliceFor({
     [Tags.SOPClassUID, '1.2.840.10008.5.1.4.1.1.4'],
     [Tags.NumberOfFrames, '1'],
     [Tags.SOPInstanceUID, sop],
-    [Tags.PatientID, 'patient-1'],
+    [Tags.PatientID, PATIENT_ID],
     [Tags.PatientName, 'Test Patient'],
     [Tags.PatientBirthDate, ''],
     [Tags.PatientSex, ''],
@@ -91,13 +92,23 @@ export const acquisition = (
     })
   );
 
+/** The slices of each phase of a dynamic series, phase 1 first. */
+export const temporalPhases = (count: number) =>
+  Array.from({ length: count }, (_, index) =>
+    [0, 1].map((z) =>
+      sliceFor({
+        sop: `phase${index + 1}-${z}`,
+        z,
+        tags: { [Tags.TemporalPositionIdentifier]: String(index + 1) },
+      })
+    )
+  );
+
 /**
  * Orientation agreement is a tolerance, so a bucket depends on which instance
  * the walk meets first. `one` and `three` agree with each other and plan as a
  * single collection; once `zero` and `two` arrive the walk starts from `zero`,
- * and the pair splits into {zero, one} and {two, three}. Neither half holds a
- * plurality of the committed collection, so both mint fresh IDs and the
- * committed ID dissolves.
+ * and a fresh plan splits the pair into {zero, one} and {two, three}.
  */
 export const splitting = () => ({
   zero: sliceFor({ sop: 'sop-0', z: 0, orientation: tilt(0) }),
@@ -106,11 +117,11 @@ export const splitting = () => ({
   three: sliceFor({ sop: 'sop-3', z: 3, orientation: tilt(0.026) }),
 });
 
-/** A header no buffer type can be chosen for, so allocating its volume fails. */
+/** A header whose volume is too large to allocate. */
 export const unallocatableFor = (options: SliceOptions) =>
-  sliceFor({ rows: '8', ...options, tags: { [Tags.BitsStored]: '' } });
+  sliceFor({ ...options, rows: String(2 ** 52) });
 
-export const ALLOCATION_FAILURE = /finite modality rescale range/;
+export const ALLOCATION_FAILURE = /Invalid typed array length/;
 
 export const sopOf = (instance: Instance) =>
   getDatasetTag(instance.dataset, Tags.SOPInstanceUID);
@@ -157,7 +168,9 @@ const numberTag = (instance: Instance, tag: string) =>
   Number(getDatasetTag(instance.dataset, tag));
 
 /** Fills each slice with its InstanceNumber, without a decoder worker. */
-const instanceNumberDecoder: WholeInstanceDecode = async ({ instance }) => {
+export const instanceNumberDecoder: WholeInstanceDecode = async ({
+  instance,
+}) => {
   const size = [
     numberTag(instance, Tags.Columns),
     numberTag(instance, Tags.Rows),
@@ -199,6 +212,26 @@ export function imageFactory(
 }
 
 /** The SOP Instance UIDs an image is built from, in planned order. */
+/** Records what an import tells the user, as [title, details]. */
+export const recordWarnings = () => {
+  const warnings: Array<[string, string]> = [];
+  const warn = (title: string, details: string) => {
+    warnings.push([title, details]);
+  };
+  return { warnings, warn };
+};
+
+/** The first sample of every slice the image shows. */
+export const sliceValues = (image: DicomVolumeImage) => {
+  const data = image.getVtkImageData();
+  const [columns, rows, slices] = data.getDimensions();
+  const scalars = data.getPointData().getScalars().getData();
+  return Array.from(
+    { length: slices },
+    (_, slice) => scalars[slice * columns * rows]
+  );
+};
+
 export const membersOf = (image: DicomVolumeImage) =>
   image.getInstances().map(sopOf);
 

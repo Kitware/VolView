@@ -6,7 +6,6 @@ import type { Instance } from '@/src/dicom/core/instance/readInstance';
 export const datasetFromTags = (
   tags: Iterable<readonly [string, string]>
 ): DicomDataset => ({
-  specificCharacterSet: null,
   elements: [...tags].map(([key, value]) => {
     const tag = key.replace('|', '').toUpperCase();
     return {
@@ -25,11 +24,4 @@ const noBytes = fromBlob(new Blob([]));
 export const instanceFor = (
   dataset: DicomDataset,
   source: ByteSource = noBytes
-): Instance =>
-  Object.freeze({
-    source,
-    dataset,
-    layout: null,
-    transferSyntaxUid: null,
-    pixelData: null,
-  });
+): Instance => Object.freeze({ source, dataset });

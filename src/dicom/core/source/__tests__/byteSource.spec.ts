@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { fromBlob, fromUrl, type ByteRange } from '../byteSource';
+import {
+  fromBlob,
+  fromUrl,
+  readBytes,
+  type ByteRange,
+  type ByteSource,
+} from '../byteSource';
 import { concatBytes } from '../../utils';
 
 const readStream = async (stream: ReadableStream<Uint8Array>) => {
@@ -25,24 +31,24 @@ type ServerOptions = {
   contentRange?: string;
 };
 
-/** The span a server answers a Range header with, or null for the whole body. */
+/** The span a server answers a Range header with, or undefined for the whole body. */
 const answeredSpan = (
   range: string | null,
   { honorRange = true, startShift = 0 }: ServerOptions
 ) => {
   const match = range?.match(/^bytes=(\d+)-(\d*)$/);
-  if (!honorRange || !match) return null;
+  if (!honorRange || !match) return undefined;
   return {
     start: Number(match[1]) + startShift,
     end: match[2] ? Number(match[2]) + 1 : bytes.length,
   };
 };
 
-/** `bytes[start, end)` in 64-byte chunks, flagging `body` when cancelled. */
+/** `bytes[start, end)` in 64-byte chunks, flagging `body` when canceled. */
 const chunkedBody = (
   start: number,
   end: number,
-  body: { cancelled: boolean }
+  body: { canceled: boolean }
 ) => {
   let offset = start;
   return new ReadableStream<Uint8Array>({
@@ -55,7 +61,7 @@ const chunkedBody = (
       offset += 64;
     },
     cancel: () => {
-      body.cancelled = true;
+      body.canceled = true;
     },
   });
 };
@@ -66,7 +72,7 @@ const server = (options: ServerOptions = {}) => {
   const requests: Array<string | null> = [];
   const caches: Array<RequestCache | undefined> = [];
   const signals: Array<AbortSignal | null | undefined> = [];
-  const bodies: Array<{ cancelled: boolean }> = [];
+  const bodies: Array<{ canceled: boolean }> = [];
   const fetchFn: typeof fetch = async (_input, init = {}) => {
     const range = new Headers(init.headers).get('Range');
     requests.push(range);
@@ -74,7 +80,7 @@ const server = (options: ServerOptions = {}) => {
     signals.push(init.signal);
     const span = answeredSpan(range, options);
     const { start, end } = span ?? { start: 0, end: bytes.length };
-    const body = { cancelled: false };
+    const body = { canceled: false };
     bodies.push(body);
     const headers = new Headers({ 'content-length': String(end - start) });
     if (span && exposeContentRange)
@@ -150,6 +156,36 @@ describe('blob byte source', () => {
   });
 });
 
+describe('readBytes', () => {
+  // A copy would briefly hold a whole Pixel Data value twice.
+  it('returns a read that arrived in one chunk without copying it', async () => {
+    const chunk = Uint8Array.from([1, 2, 3]);
+    const source: ByteSource = {
+      read: () =>
+        new ReadableStream({
+          start: (stream) => {
+            stream.enqueue(chunk);
+            stream.close();
+          },
+        }),
+    };
+
+    const read = await readBytes(source, signal());
+
+    expect(read.buffer).toBe(chunk.buffer);
+    expect(read).toEqual(chunk);
+  });
+
+  it('joins a read that arrived in several chunks', async () => {
+    const source = fromBlob(new Blob([new Uint8Array(100 * 1024).fill(7)]));
+
+    const read = await readBytes(source, signal());
+
+    expect(read).toHaveLength(100 * 1024);
+    expect(read.every((byte) => byte === 7)).toBe(true);
+  });
+});
+
 describe('URL byte source', () => {
   it('reads the whole resource without a Range header', async () => {
     const { http, source } = urlSource();
@@ -193,7 +229,7 @@ describe('URL byte source', () => {
   it('stops the ignored-Range body once the range is read', async () => {
     const { http, source } = urlSource({ honorRange: false });
     await readStream(source.read(signal(), { start: 0, end: 10 }));
-    expect(http.bodies[0].cancelled).toBe(true);
+    expect(http.bodies[0].canceled).toBe(true);
   });
 
   it('opens a fresh request for every read', async () => {
@@ -276,6 +312,6 @@ describe('URL byte source', () => {
     const reader = source.read(signal()).getReader();
     await reader.read();
     await reader.cancel();
-    expect(http.bodies[0].cancelled).toBe(true);
+    expect(http.bodies[0].canceled).toBe(true);
   });
 });

@@ -1,7 +1,12 @@
 import type { DicomDataset, DicomElement } from '../metadata/dicomDataset';
 import { findElement } from '../metadata/dicomDataset';
 import { getDatasetTag } from '../metadata/datasetAccess';
-import { Tags } from '../metadata/dicomTags';
+import {
+  firstMappedOf,
+  isNarrowTable,
+  lutWords,
+  narrowTableValues,
+} from '../metadata/lutData';
 import { paletteSampleBits } from '../volume/pixelFormat';
 
 /** Red, green and blue tables that turn a stored value into a color. */
@@ -19,13 +24,6 @@ const CHANNELS = [
   { descriptor: '00281103', data: '00281203', segmented: '00281223' },
 ];
 
-const words = (bytes: Uint8Array, littleEndian: boolean) => {
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
-  return Uint16Array.from({ length: bytes.length >> 1 }, (_, index) =>
-    view.getUint16(index * 2, littleEndian)
-  );
-};
-
 const bytesOf = ({ values }: DicomElement) =>
   values.kind === 'bytes' ? values.values[0] : undefined;
 
@@ -37,14 +35,23 @@ const roundHalfEven = (value: number) => {
   return floor % 2 === 0 ? floor : floor + 1;
 };
 
+/** The most entries a descriptor declares, so the most a table expands to. */
+const MOST_ENTRIES = 2 ** 16;
+
+// A run that replays itself recurses until the stack runs out.
+const MOST_NESTING = 64;
+
+// Counted across nested runs, so runs that replay runs stay bounded.
+type Expansion = { expanded: number[]; segmentsRead: number; depth: number };
+
 /** Appends one segment's values and returns how many table values it took. */
 type Segment = (
   data: ArrayLike<number>,
   at: number,
-  expanded: number[]
+  expansion: Expansion
 ) => number;
 
-const discrete: Segment = (data, at, expanded) => {
+const discrete: Segment = (data, at, { expanded }) => {
   const length = data[at + 1];
   for (let index = 0; index < length; index += 1)
     expanded.push(data[at + 2 + index]);
@@ -52,7 +59,7 @@ const discrete: Segment = (data, at, expanded) => {
 };
 
 // A ramp from the last value to the one given, which cannot open a table.
-const linear: Segment = (data, at, expanded) => {
+const linear: Segment = (data, at, { expanded }) => {
   if (expanded.length === 0)
     throw new Error('A segmented palette starts with a linear segment');
   const length = data[at + 1];
@@ -64,34 +71,51 @@ const linear: Segment = (data, at, expanded) => {
   return 3;
 };
 
-// Repeats a run of earlier segments, found by a 32 bit offset in two words.
-const indirect: Segment = (data, at, expanded) => {
-  const start = (data[at + 3] << 16) | data[at + 2];
-  expandSegmentedTable(
-    Array.prototype.slice.call(data, start),
-    data[at + 1],
-    expanded
-  );
+// Repeats a run of earlier segments, found by a 32 bit byte offset in two words.
+const indirect: Segment = (data, at, expansion) => {
+  const start = ((data[at + 3] << 16) | data[at + 2]) >>> 1;
+  expansion.depth += 1;
+  if (expansion.depth > MOST_NESTING)
+    throw new Error(
+      `A segmented palette nests indirect segments more than ${MOST_NESTING} deep`
+    );
+  expandRun(data, start, data[at + 1], expansion);
+  expansion.depth -= 1;
   return 4;
 };
 
 const SEGMENTS: Segment[] = [discrete, linear, indirect];
 
-/** Expands Segmented Palette Color Lookup Table Data (PS3.3 C.7.9.2). */
-export function expandSegmentedTable(
+function expandRun(
   data: ArrayLike<number>,
-  segments = Infinity,
-  expanded: number[] = []
+  start: number,
+  segments: number,
+  expansion: Expansion
 ) {
-  let at = 0;
+  let at = start;
   // A segment is longer than two values, so a trailing pad is not one.
   for (let read = 0; read < segments && at + 1 < data.length; read += 1) {
+    expansion.segmentsRead += 1;
+    if (expansion.segmentsRead > MOST_ENTRIES)
+      throw new Error(
+        `A segmented palette replays more than ${MOST_ENTRIES} segments`
+      );
     const segment = SEGMENTS[data[at]];
     if (!segment)
       throw new Error(`Segmented palette opcode ${data[at]} is not defined`);
-    at += segment(data, at, expanded);
+    at += segment(data, at, expansion);
+    if (expansion.expanded.length > MOST_ENTRIES)
+      throw new Error(
+        `A segmented palette expands past ${MOST_ENTRIES} entries`
+      );
   }
-  return expanded;
+}
+
+/** Expands Segmented Palette Color Lookup Table Data (PS3.3 C.7.9.2). */
+export function expandSegmentedTable(data: ArrayLike<number>) {
+  const expansion: Expansion = { expanded: [], segmentsRead: 0, depth: 0 };
+  expandRun(data, 0, Infinity, expansion);
+  return expansion.expanded;
 }
 
 type Table = Readonly<{ values: Uint16Array; wide: boolean }>;
@@ -107,27 +131,23 @@ function readTable(
   if (plain?.values.kind === 'number')
     return { values: Uint16Array.from(plain.values.values), wide: true };
   const bytes = plain && bytesOf(plain);
-  // A table shorter than two bytes an entry holds one byte an entry.
-  if (bytes && bytes.length < entries * 2)
+  if (bytes && isNarrowTable(bytes, entries))
     return {
-      values: Uint16Array.from(bytes.subarray(0, entries)),
+      values: narrowTableValues(bytes, entries, littleEndian),
       wide: false,
     };
-  if (bytes) return { values: words(bytes, littleEndian), wide: true };
+  if (bytes) return { values: lutWords(bytes, littleEndian), wide: true };
   const segmented = findElement(dataset, channel.segmented);
   const data = segmented && bytesOf(segmented);
   return data
     ? {
         values: Uint16Array.from(
-          expandSegmentedTable(words(data, littleEndian))
+          expandSegmentedTable(lutWords(data, littleEndian))
         ),
         wide: true,
       }
     : undefined;
 }
-
-const number = (dataset: DicomDataset, tag: string) =>
-  Number(getDatasetTag(dataset, tag));
 
 /** The palette a PALETTE COLOR data set declares, or why it has none. */
 export function readPalette(
@@ -140,7 +160,7 @@ export function readPalette(
     .split('\\')
     .map(Number);
   const bits = paletteSampleBits(dataset);
-  if (!Number.isFinite(first) || !bits)
+  if (!Number.isFinite(first) || bits === undefined)
     return { missing: 'No usable Palette Color Lookup Table Descriptor' };
   const tables = CHANNELS.flatMap(
     (channel) =>
@@ -157,10 +177,9 @@ export function readPalette(
   const [red, green, blue] = tables.map(({ values }) =>
     spans16 && bits === 8 ? values.map((value) => value >> 8) : values
   );
-  // Implicit VR reads the descriptor as unsigned, whatever the pixels are.
-  const signed = number(dataset, Tags.PixelRepresentation) === 1;
   return {
-    firstMapped: signed && first > 0x7fff ? first - 0x10000 : first,
+    // Implicit VR reads the descriptor as unsigned, whatever the pixels are.
+    firstMapped: firstMappedOf(dataset, first),
     bits: bits === 8 ? 8 : 16,
     tables: [red, green, blue],
   };

@@ -1,5 +1,10 @@
 import type { InstanceFacts } from './planDicomCollections';
 import { groupBy } from './groupBy';
+import {
+  countPlanes,
+  onEvenLattice,
+  samePlaneTolerance,
+} from './reconstructVolume';
 
 /**
  * Facts tried, in order, as the identity of one scan within a series. An axis
@@ -30,11 +35,11 @@ type SemanticAxis = (typeof SEMANTIC_AXES)[number];
 
 type SemanticPart = {
   // One entry per axis, in SEMANTIC_AXES order: the value the part was split
-  // out on, or null where the axis did not partition its members.
-  parts: Array<[string, string | null]>;
+  // out on, or undefined where the axis did not partition its members.
+  parts: Array<[string, string | undefined]>;
   members: InstanceFacts[];
-  // 'acquisition 2, echo 1'; null for members nothing separated.
-  label: string | null;
+  // 'acquisition 2, echo 1'; absent for members nothing separated.
+  label?: string;
   // Two members share a slice position and no axis separates them.
   repeatedPositions: boolean;
   // No member of this part carries a readable slice position, so nothing
@@ -51,7 +56,7 @@ const UNREADABLE_GEOMETRY = 'unreadable';
  * Where a member sits along the slice axis: the planner passes the projection
  * on its bucket's common normal.
  */
-export type PositionOf = (member: InstanceFacts) => number | null;
+export type PositionOf = (member: InstanceFacts) => number | undefined;
 
 const spanOf = (group: InstanceFacts[], positionOf: PositionOf) => {
   const positions = group.map(positionOf) as number[];
@@ -60,16 +65,18 @@ const spanOf = (group: InstanceFacts[], positionOf: PositionOf) => {
 
 /**
  * Whether any two groups cover overlapping stretches of the slice axis.
- * Bounds are closed, so scans sharing a boundary slice count as overlapping:
- * that shared position is a duplicate either way.
+ * Bounds are closed, so scans sharing a boundary slice count as overlapping,
+ * even when its two copies are printed a hair apart: that shared position is
+ * a duplicate either way.
  */
 const anySpansOverlap = (groups: InstanceFacts[][], positionOf: PositionOf) => {
   const spans = groups
     .map((group) => spanOf(group, positionOf))
     .sort((a, b) => a.min - b.min);
+  const tolerance = samePlaneTolerance(groups.flat());
   let reach = -Infinity;
   return spans.some((span) => {
-    if (span.min <= reach) return true;
+    if (span.min - reach <= tolerance) return true;
     reach = Math.max(reach, span.max);
     return false;
   });
@@ -83,7 +90,9 @@ const groupByAxis = (
 ) => {
   const independentImages = singlePlane && axis.kind === 'descriptor';
   const tagged = groupBy(
-    members.filter((member) => member[axis.fact] !== null || independentImages),
+    members.filter(
+      (member) => member[axis.fact] !== undefined || independentImages
+    ),
     (member) => member[axis.fact]
   );
   // A counter stamped per slice cannot establish a separate acquisition.
@@ -126,9 +135,8 @@ const unsplit = (
   repeatedPositions: boolean
 ): SemanticPart[] => [
   {
-    parts: axes.map((axis) => [axis.rule, null]),
+    parts: axes.map((axis) => [axis.rule, undefined]),
     members,
-    label: null,
     repeatedPositions,
     unreadablePositions: false,
   },
@@ -157,14 +165,15 @@ const splitUnreadable = (
   );
   return groups.map((group) => ({
     parts: [
-      ...axes.map((axis): [string, string | null] => [
+      ...axes.map((axis): [string, string | undefined] => [
         axis.rule,
-        axis.kind === 'descriptor' ? group[0][axis.fact] : null,
+        axis.kind === 'descriptor' ? group[0][axis.fact] : undefined,
       ]),
       [GEOMETRY_RULE, UNREADABLE_GEOMETRY],
     ],
     members: group,
-    label: differing.map((axis) => labelFor(axis, group)).join(', ') || null,
+    label:
+      differing.map((axis) => labelFor(axis, group)).join(', ') || undefined,
     repeatedPositions: false,
     unreadablePositions: true,
   }));
@@ -175,13 +184,18 @@ function splitByAxes(
   axes: SemanticAxis[],
   positionOf: PositionOf
 ): SemanticPart[] {
-  // Counters alone leave a repeatedly scanned plane as a time series. Contrast
-  // tags and descriptors can still distinguish independent images on it.
-  const distinctPositions = new Set(members.map(positionOf)).size;
+  // Counters alone leave a repeatedly scanned plane as a time series, and
+  // passes that interleave into one even stack as one volume. Contrast tags
+  // and descriptors can still distinguish independent images on either.
+  const positions = members.map(positionOf) as number[];
+  const tolerance = samePlaneTolerance(members);
+  const distinctPositions = countPlanes(positions, tolerance);
   const singlePlane = distinctPositions === 1;
   const found = firstSplittingAxis(
     members,
-    singlePlane ? axes.filter((axis) => axis.kind !== 'counter') : axes,
+    singlePlane || onEvenLattice(positions, tolerance)
+      ? axes.filter((axis) => axis.kind !== 'counter')
+      : axes,
     positionOf,
     singlePlane
   );
@@ -194,19 +208,19 @@ function splitByAxes(
   const rest = axes.slice(index + 1);
   const splits = [
     ...[...tagged].map(([value, group]) => ({ value, members: group })),
-    ...(remainder.length > 0 ? [{ value: null, members: remainder }] : []),
+    ...(remainder.length > 0 ? [{ value: undefined, members: remainder }] : []),
   ];
 
   return splits.flatMap(({ value, members: group }) =>
     splitByAxes(group, rest, positionOf).map((child) => ({
       ...child,
       parts: [
-        ...skipped.map((s): [string, null] => [s.rule, null]),
+        ...skipped.map((s): [string, undefined] => [s.rule, undefined]),
         [axis.rule, value],
         ...child.parts,
       ],
       label: [labelFor(axis, child.members), child.label]
-        .filter((part) => part !== null)
+        .filter((part) => part !== undefined)
         .join(', '),
     }))
   );
@@ -228,7 +242,8 @@ function splitByAxes(
  *
  * Conservative on the members it does judge: one overlapping pair separates
  * every eligible group at that level. Acquisition and phase counters preserve
- * repeated single planes and require groups of multiple slices. Descriptors
+ * repeated single planes and passes that interleave into one even stack with
+ * no repeated position, and require groups of multiple slices. Descriptors
  * retain the group-size guard only where several planes form a spatial stack.
  * Members that lack the level's value and excluded singleton groups form a
  * remainder instead of blocking the split.

@@ -19,7 +19,8 @@ const savedArchiveFile = async (
   dataSource: DataSource & UriSource,
   context?: ImportContext
 ) => {
-  if (!findStateFileLeaves(dataSource)[0]?.archivePaths?.length) return null;
+  if ((findStateFileLeaves(dataSource)[0]?.archivePaths?.length ?? 0) === 0)
+    return undefined;
   const file = await fetchFile(dataSource.uri, dataSource.name, {
     cache: context?.fetchFileCache,
   });

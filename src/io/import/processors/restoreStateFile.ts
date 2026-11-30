@@ -174,11 +174,14 @@ function prepareLeafDataSources(manifest: Manifest, datasetFiles: FileEntry[]) {
       return true;
     });
 
+    // A collection is a volume VolView assembled; a backend dataset per file is not.
+    const savedVolume = byId[ds.dataSourceId]?.type === 'collection';
     return uniqueSources.map(({ archivePaths, ...src }) => ({
       ...src,
       stateFileLeaf: {
         stateID: ds.id,
         ...(archivePaths ? { archivePaths } : {}),
+        ...(savedVolume ? { savedVolume } : {}),
       },
     }));
   });
@@ -393,7 +396,7 @@ const withLayoutViews = (manifest: Manifest) => {
 
 // Asking each member whether it is a session would read its archive whole.
 const isSavedArchiveMember = (dataSource: DataSource) =>
-  !!findStateFileLeaves(dataSource)[0]?.archivePaths?.length;
+  (findStateFileLeaves(dataSource)[0]?.archivePaths?.length ?? 0) > 0;
 
 export const restoreStateFile: ImportHandler = async (dataSource, context) => {
   if (

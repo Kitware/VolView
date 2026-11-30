@@ -20,9 +20,12 @@ type ReadOverlappingSegmentationResultWithRealMeta =
     metaInfo: ReadOverlappingSegmentationMeta;
   };
 
-export async function readDicomSegmentation(file: File) {
-  return (await readOverlappingSegmentation(file, {
-    webWorker: getWorker(),
-    mergeSegments: true,
-  })) as ReadOverlappingSegmentationResultWithRealMeta;
+export async function readDicomSegmentation(bytes: Uint8Array) {
+  return (await readOverlappingSegmentation(
+    { path: 'seg.dcm', data: bytes },
+    {
+      webWorker: getWorker(),
+      mergeSegments: true,
+    }
+  )) as ReadOverlappingSegmentationResultWithRealMeta;
 }

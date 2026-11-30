@@ -7,7 +7,7 @@ export type Lane<Job, Result> = Readonly<{
 }>;
 
 /** Numbered slots handed out first come, first served. */
-function createSlots(count: number) {
+export function createSlots(count: number) {
   const free = Array.from({ length: count }, (_, index) => count - 1 - index);
   const waiters: Array<(index: number) => void> = [];
   const acquire = (signal: AbortSignal) =>

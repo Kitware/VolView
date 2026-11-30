@@ -7,7 +7,7 @@ let nextAnonymousKey = 0;
 // survives replanning without retaining discarded facts, and the prefix cannot
 // be a DICOM UID, whose alphabet contains only digits and dots.
 export const instanceKey = (instance: InstanceFacts) => {
-  if (instance.sopInstanceUid !== null) return instance.sopInstanceUid;
+  if (instance.sopInstanceUid !== undefined) return instance.sopInstanceUid;
   const existing = anonymousKeys.get(instance);
   if (existing) return existing;
   const created = `anonymous:${nextAnonymousKey++}`;

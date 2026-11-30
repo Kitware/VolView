@@ -2,7 +2,10 @@ import {
   EXPLICIT_VR_LITTLE_ENDIAN,
   IMPLICIT_VR_LITTLE_ENDIAN,
 } from '@/src/dicom/core/metadata/dicomLayout';
-import { getDatasetTag } from '@/src/dicom/core/metadata/datasetAccess';
+import {
+  getDatasetTag,
+  getDatasetText,
+} from '@/src/dicom/core/metadata/datasetAccess';
 import { indexFrames } from '@/src/dicom/core/pixels/frameIndex';
 import {
   isUltrasoundMultiframeSopClass,
@@ -10,7 +13,7 @@ import {
 } from '@/src/dicom/core/metadata/dicomTags';
 import { readBytes } from '@/src/dicom/core/source/byteSource';
 import { splitEncapsulatedFrames } from '@/src/dicom/core/pixels/encapsulatedFrames';
-import { trimDicomPadding } from '@/src/dicom/core/utils';
+import { numberOr, trimDicomPadding } from '@/src/dicom/core/utils';
 import { ultrasoundRegionsOf } from '@/src/dicom/core/metadata/ultrasoundRegion';
 import type { DicomDataset } from '@/src/dicom/core/metadata/dicomDataset';
 import type { Instance } from '@/src/dicom/core/instance/readInstance';
@@ -38,36 +41,28 @@ export type CineHeader = {
   samplesPerPixel: number;
   planarConfiguration: number;
   photometricInterpretation: string;
-  pixelSpacing: [number, number] | null;
-  frameTimeMs: number | null;
+  pixelSpacing?: [number, number];
+  frameTimeMs?: number;
   regions: ReturnType<typeof ultrasoundRegionsOf>;
 };
 
-const text = (dataset: DicomDataset, tag: string) =>
-  trimDicomPadding(getDatasetTag(dataset, tag) ?? '');
-
-/** NaN unless the value is a finite number. */
-const numberOf = (value: string | undefined) => {
-  const trimmed = trimDicomPadding(value ?? '');
-  const number = Number(trimmed);
-  return trimmed && Number.isFinite(number) ? number : NaN;
-};
-
-const finiteOrNull = (dataset: DicomDataset, tag: string) => {
-  const value = numberOf(getDatasetTag(dataset, tag));
-  return Number.isFinite(value) ? value : null;
+const finiteOrUndefined = (dataset: DicomDataset, tag: string) => {
+  const value = numberOr(getDatasetTag(dataset, tag), NaN);
+  return Number.isFinite(value) ? value : undefined;
 };
 
 // Absent or zero counts read as their defaults.
 const countOr = (dataset: DicomDataset, tag: string, fallback: number) =>
-  numberOf(getDatasetTag(dataset, tag)) || fallback;
+  numberOr(getDatasetTag(dataset, tag), NaN) || fallback;
 
 function positivePair(dataset: DicomDataset, tag: string) {
-  const values = (getDatasetTag(dataset, tag) ?? '').split('\\').map(numberOf);
+  const values = (getDatasetTag(dataset, tag) ?? '')
+    .split('\\')
+    .map((value) => numberOr(value, NaN));
   const [first, second] = values;
   return values.length >= 2 && first > 0 && second > 0
     ? ([first, second] as [number, number])
-    : null;
+    : undefined;
 }
 
 const transferSyntaxOf = (instance: Instance) =>
@@ -83,9 +78,12 @@ export function readCineHeader(instance: Instance): CineHeader {
     numberOfFrames: countOr(dataset, Tags.NumberOfFrames, 1),
     samplesPerPixel: countOr(dataset, Tags.SamplesPerPixel, 1),
     planarConfiguration: countOr(dataset, Tags.PlanarConfiguration, 0),
-    photometricInterpretation: text(dataset, Tags.PhotometricInterpretation),
+    photometricInterpretation: getDatasetText(
+      dataset,
+      Tags.PhotometricInterpretation
+    ),
     pixelSpacing: positivePair(dataset, Tags.PixelSpacing),
-    frameTimeMs: finiteOrNull(dataset, Tags.FrameTime),
+    frameTimeMs: finiteOrUndefined(dataset, Tags.FrameTime),
     regions: ultrasoundRegionsOf(dataset),
   };
 }
@@ -93,7 +91,7 @@ export function readCineHeader(instance: Instance): CineHeader {
 // Native clips play as 8 bit grayscale or RGB only.
 function supportedNativePixels(dataset: DicomDataset) {
   if (countOr(dataset, Tags.BitsAllocated, 8) !== 8) return false;
-  const photometric = text(dataset, Tags.PhotometricInterpretation);
+  const photometric = getDatasetText(dataset, Tags.PhotometricInterpretation);
   const samples = countOr(dataset, Tags.SamplesPerPixel, 1);
   if (samples === 1) return photometric === 'MONOCHROME2';
   return samples === 3 && photometric === 'RGB';
@@ -108,9 +106,9 @@ export function isCineInstance(instance: Instance) {
   const transferSyntax = transferSyntaxOf(instance);
   return (
     instance.layout?.preamble === true &&
-    instance.pixelData !== null &&
-    isUltrasoundMultiframeSopClass(text(dataset, Tags.SOPClassUID)) &&
-    numberOf(getDatasetTag(dataset, Tags.NumberOfFrames)) > 1 &&
+    instance.pixelData !== undefined &&
+    isUltrasoundMultiframeSopClass(getDatasetText(dataset, Tags.SOPClassUID)) &&
+    numberOr(getDatasetTag(dataset, Tags.NumberOfFrames), NaN) > 1 &&
     SUPPORTED_TRANSFER_SYNTAXES.has(transferSyntax) &&
     (!isNativeTransferSyntax(transferSyntax) || supportedNativePixels(dataset))
   );
@@ -120,16 +118,15 @@ async function readNativeFrames(instance: Instance, signal: AbortSignal) {
   const index = indexFrames(instance);
   if (index.kind !== 'indexed')
     throw new Error(`Cannot locate the cine frames: ${index.detail}`);
-  const { frames, frameLength } = index;
-  const first = frames[0].start;
+  const { frames, frameLength, start } = index;
   const bytes = await readBytes(instance.source, signal, {
-    start: first,
-    end: first + frames.length * frameLength,
+    start,
+    end: start + frames * frameLength,
   });
-  if (bytes.length < frames.length * frameLength)
+  if (bytes.length < frames * frameLength)
     throw new Error('The cine Pixel Data is cut short');
-  return frames.map(({ start }) =>
-    bytes.subarray(start - first, start - first + frameLength)
+  return Array.from({ length: frames }, (_, frame) =>
+    bytes.subarray(frame * frameLength, (frame + 1) * frameLength)
   );
 }
 
@@ -141,7 +138,7 @@ export async function readCineFrames(
 ) {
   if (isNativeTransferSyntax(header.transferSyntaxUID))
     return readNativeFrames(instance, signal);
-  if (!instance.pixelData || instance.pixelData.length !== null)
+  if (!instance.pixelData || instance.pixelData.length !== undefined)
     throw new Error('The cine Pixel Data is not encapsulated');
   const value = await readBytes(instance.source, signal, {
     start: instance.pixelData.valueOffset,

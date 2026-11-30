@@ -107,8 +107,8 @@ describe('getRescaledValueRange', () => {
     });
   });
 
-  it('is null when BitsStored is missing', () => {
-    expect(getRescaledValueRange(format({}))).toBeNull();
+  it('is undefined when BitsStored is missing', () => {
+    expect(getRescaledValueRange(format({}))).toBeUndefined();
   });
 });
 
@@ -131,8 +131,8 @@ describe('getVolumeBufferType', () => {
     ).toBe(Float32Array);
   });
 
-  it('throws when BitsStored is missing', () => {
-    expect(() => getVolumeBufferType([format({})])).toThrow();
+  it('falls back to Float32 when BitsStored is missing', () => {
+    expect(getVolumeBufferType([format({})])).toBe(Float32Array);
   });
 
   it('keeps the public DSC perfusion series in float32, whose spacing stays below its slope', () => {
@@ -233,8 +233,8 @@ describe('getVolumeBufferType', () => {
     ).toBe(Float64Array);
   });
 
-  it('rejects a non-finite modality range', () => {
-    expect(() =>
+  it('falls back to Float32 for a non-finite modality range', () => {
+    expect(
       getVolumeBufferType([
         format({
           [Tags.BitsStored]: '16',
@@ -242,9 +242,7 @@ describe('getVolumeBufferType', () => {
           [Tags.RescaleSlope]: '1e308',
         }),
       ])
-    ).toThrow(
-      'No instance declares Bits Stored and a finite modality rescale range'
-    );
+    ).toBe(Float32Array);
   });
 
   it('leaves an instance with no usable range out of the union', () => {

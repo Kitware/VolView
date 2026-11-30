@@ -1,6 +1,6 @@
 import type { ByteSource } from '../source/byteSource';
 import { readInstance } from '../instance/readInstance';
-import { RequestPool } from './requestPool';
+import { createRequestPool } from './requestPool';
 import { abortError, linkedController, untilAborted } from '../utils';
 import { createMetadataReader } from './metadataReader';
 import {
@@ -10,13 +10,14 @@ import {
 } from '../pixels/decoderTable';
 import { createCodecDecoders, type CreateCodecLane } from './codecDecoder';
 
-export type DicomRuntimeOptions = {
+type DicomRuntimeOptions = {
   fetch?: typeof fetch;
   /** Builds the decoder table around the runtime's worker-backed decoders. */
   decoders?: (decoders: RuntimeDecoders) => DecoderTable;
   /**
-   * Workers per worker-backed decoder, and the decodes one volume runs at
-   * once. Each worker carries its own WASM heap and starts on first use.
+   * Codec workers, which every worker-backed decoder shares, and the decodes
+   * one volume runs at once. Each worker carries its own WASM heaps and
+   * starts on first use.
    */
   decodeConcurrency?: number;
 };
@@ -47,7 +48,7 @@ export function createDicomRuntime(
   if (!Number.isInteger(decodeConcurrency) || decodeConcurrency < 1)
     throw new Error('Decode concurrency must be a positive integer');
   const lifetime = new AbortController();
-  const requests = new RequestPool(undefined, options.fetch);
+  const requests = createRequestPool(undefined, options.fetch);
   const metadata = createMetadataReader();
   const codecs = createCodecDecoders(decodeConcurrency, createCodecLane);
 

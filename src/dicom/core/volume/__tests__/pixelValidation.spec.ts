@@ -10,7 +10,9 @@ const intoFloat32 =
       new Float32Array(1),
       {
         where: 'File 1.2.3',
-        rescales: () => [{ rescaleSlope, rescaleIntercept }],
+        frames: () => [
+          { range: { min, max }, rescale: { rescaleSlope, rescaleIntercept } },
+        ],
       }
     );
 
@@ -27,7 +29,7 @@ describe('assertSamplesRepresentable into a Float32 volume', () => {
     expect(intoFloat32(-0.25, 4095 * 0.5 - 0.25, 0.5, -0.25)).not.toThrow();
   });
 
-  it('rejects fractional values float32 would merge with their neighbours', () => {
+  it('rejects fractional values float32 would merge with their neighbors', () => {
     expect(intoFloat32(0, 2 ** 23, 0.5, 0.25)).toThrow(/rescale slope of 0.5/);
   });
 
@@ -39,9 +41,15 @@ describe('assertSamplesRepresentable into a Float32 volume', () => {
         new Float32Array(1),
         {
           where: 'File 1.2.3',
-          rescales: () => [
-            { rescaleSlope: 1, rescaleIntercept: 0 },
-            { rescaleSlope: 0.25, rescaleIntercept: 0.5 },
+          frames: () => [
+            {
+              range: { min: 0, max: 2 ** 22 },
+              rescale: { rescaleSlope: 1, rescaleIntercept: 0 },
+            },
+            {
+              range: { min: 0, max: 2 ** 22 },
+              rescale: { rescaleSlope: 0.25, rescaleIntercept: 0.5 },
+            },
           ],
         }
       )

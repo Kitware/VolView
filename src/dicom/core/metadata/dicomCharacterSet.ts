@@ -1,11 +1,19 @@
 import { encodingLabel, toBytes } from './dcmjsParser';
+import { trimDicomPadding } from '../utils';
 
 const ESCAPE_BYTE = 0x1b;
 
 export const VALUE_DELIMITER = '\\';
 
-/** Bytes a conforming writer resets the repertoire before. */
-const DELIMITER_BYTES = new Set([0x0a, 0x0c, 0x0d, 0x3d, 0x5c, 0x5e]);
+/**
+ * Bytes a conforming writer resets the repertoire before, from PS3.5
+ * 6.1.2.5.3: line and page breaks in every VR, the value delimiter where it
+ * separates values, and the name delimiters only in a PN.
+ */
+const LINE_DELIMITERS = [0x0a, 0x0c, 0x0d];
+const TEXT_DELIMITERS = new Set(LINE_DELIMITERS);
+const VALUE_DELIMITERS = new Set([...LINE_DELIMITERS, 0x5c]);
+const NAME_DELIMITERS = new Set([...LINE_DELIMITERS, 0x5c, 0x3d, 0x5e]);
 
 /**
  * The VRs a Specific Character Set applies to, from PS3.5 6.1.2 and PS3.3
@@ -63,6 +71,7 @@ const G1_LABELS: Record<string, string> = {
   L: 'iso-ir-144',
   M: 'iso-ir-148',
   T: 'tis-620',
+  b: 'iso-8859-15',
 };
 
 /**
@@ -97,18 +106,19 @@ const designationAt = (
       width,
       mode: table[String.fromCharCode(...bytes.subarray(at, at + width))],
     }))
-    .find(({ mode }) => mode != null);
+    .find(({ mode }) => mode !== undefined);
 
 /**
  * Reads a value whose repertoire switches mid stream. Every run between two
- * escapes decodes under the repertoire the earlier escape designated, and a
- * delimiter returns a single byte repertoire to the default, as the standard
- * requires a writer to do explicitly.
+ * escapes decodes under the repertoire the earlier escape designated, and one
+ * of the VR's delimiters returns a single byte repertoire to the default, as
+ * the standard requires a writer to do explicitly.
  */
 const decodeDesignations = (
   bytes: Uint8Array,
   initial: Repertoire,
-  table: Record<string, Repertoire>
+  table: Record<string, Repertoire>,
+  delimiters: Set<number>
 ) => {
   const runs: string[] = [];
   let mode = initial;
@@ -129,11 +139,7 @@ const decodeDesignations = (
       at += 1 + designation.width;
       start = at;
     } else {
-      if (
-        mode !== initial &&
-        !mode.multibyte &&
-        DELIMITER_BYTES.has(bytes[at])
-      ) {
+      if (mode !== initial && !mode.multibyte && delimiters.has(bytes[at])) {
         flush(at);
         mode = initial;
         start = at;
@@ -153,10 +159,10 @@ const decodeDesignations = (
  * so no single decoder covers every value of such a file.
  */
 export const characterSetDecoder = (specificCharacterSet: string[]) => {
-  const first = specificCharacterSet[0]?.trim() ?? '';
+  const first = trimDicomPadding(specificCharacterSet[0] ?? '');
   const declared = specificCharacterSet
     .slice(1)
-    .filter((name) => name.trim().length > 0)
+    .filter((name) => trimDicomPadding(name).length > 0)
     .map(encodingLabel)
     .filter((label): label is string => label != null);
   const labels = [encodingLabel(first) ?? 'utf-8', ...declared];
@@ -181,10 +187,10 @@ export const characterSetDecoder = (specificCharacterSet: string[]) => {
   };
   const table = { ...DESIGNATIONS, '(B': initial, '(J': initial };
 
-  const decode = (raw: string) => {
+  const decode = (raw: string, delimiters: Set<number>) => {
     const bytes = toBytes(raw);
     return bytes.includes(ESCAPE_BYTE)
-      ? decodeDesignations(bytes, initial, table)
+      ? decodeDesignations(bytes, initial, table, delimiters)
       : initial.decode(bytes);
   };
   const repertoireText = (text: string) =>
@@ -192,12 +198,14 @@ export const characterSetDecoder = (specificCharacterSet: string[]) => {
 
   return {
     /** An element of value multiplicity 1, whose backslash is a character. */
-    value: (raw: string) => repertoireText(decode(raw)),
+    value: (raw: string) => repertoireText(decode(raw, TEXT_DELIMITERS)),
     /**
      * A whole element's bytes, split into its values once decoded: byte 0x5c
      * delimits values only where it is not part of a multibyte character.
      */
-    values: (raw: string) =>
-      decode(raw).split(VALUE_DELIMITER).map(repertoireText),
+    values: (raw: string, vr: string) =>
+      decode(raw, vr === 'PN' ? NAME_DELIMITERS : VALUE_DELIMITERS)
+        .split(VALUE_DELIMITER)
+        .map(repertoireText),
   };
 };

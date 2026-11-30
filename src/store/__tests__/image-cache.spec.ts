@@ -4,7 +4,6 @@ import vtkDataArray from '@kitware/vtk.js/Common/Core/DataArray';
 import vtkImageData from '@kitware/vtk.js/Common/DataModel/ImageData';
 
 import { useImageCacheStore } from '@/src/store/image-cache';
-import { useMessageStore } from '@/src/store/messages';
 import {
   LoadedVtkImage,
   type ProgressiveImage,
@@ -52,34 +51,32 @@ describe('image cache lifecycle', () => {
   });
 
   // An image whose events the test fires, seated under 'retry'.
-  const seatLoading = () => {
+  const seatLoading = (reportError?: (title: string) => void) => {
     const store = seatImage();
     const data = store.getVtkImageData('img-1')!;
     const image: ProgressiveImage = new LoadedVtkImage(data, 'Retry');
     const events = mitt<ProgressiveImageEvents>();
     image.addEventListener = events.on;
     image.removeEventListener = events.off;
-    store.addProgressiveImage(image, { id: 'retry' });
+    store.addProgressiveImage(image, { id: 'retry', reportError });
     return events;
   };
 
   it('tells the user once per load which image lost slices', () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {});
-    const events = seatLoading();
-    const titles = () =>
-      useMessageStore().messages.map((message) => message.title);
+    const titles: string[] = [];
+    const events = seatLoading((title) => titles.push(title));
 
     events.emit('loading', true);
     ['slice 1', 'slice 2', 'slice 3'].forEach((slice) =>
       events.emit('error', new Error(slice))
     );
     events.emit('loading', false);
-    expect(titles()).toEqual(['Error loading Retry']);
+    expect(titles).toEqual(['Error loading Retry']);
     expect(useImageCacheStore().imageErrors.retry).toHaveLength(3);
 
     events.emit('loading', true);
     events.emit('error', new Error('slice 2'));
-    expect(titles()).toEqual(['Error loading Retry', 'Error loading Retry']);
+    expect(titles).toEqual(['Error loading Retry', 'Error loading Retry']);
   });
 
   it('enables En face after a failed volume finishes a successful retry', () => {

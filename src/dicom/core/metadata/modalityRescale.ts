@@ -1,14 +1,18 @@
 import type { DicomDataset } from './dicomDataset';
-import { getDatasetTag } from './datasetAccess';
+import { getDatasetTag, getDatasetText } from './datasetAccess';
 import { getFrameTag } from './functionalGroups';
-import { numberOr, trimDicomPadding } from '../utils';
+import { Tags } from './dicomTags';
+import { numberOr } from '../utils';
 
 // The SOP classes whose Pixel Value Transformation functional group is
-// applied, as GDCM applies it. The others' IODs keep the modality rescale at
-// the top level.
+// applied, as GDCM applies it, plus the For Processing CT classes that share
+// the Enhanced CT IODs. The others' IODs keep the modality rescale at the top
+// level.
 const FUNCTIONAL_GROUP_RESCALE = new Set([
   '1.2.840.10008.5.1.4.1.1.2.1', // Enhanced CT
+  '1.2.840.10008.5.1.4.1.1.2.4', // Enhanced CT For Processing
   '1.2.840.10008.5.1.4.1.1.2.2', // Legacy Converted Enhanced CT
+  '1.2.840.10008.5.1.4.1.1.2.5', // Legacy Converted Enhanced CT For Processing
   '1.2.840.10008.5.1.4.1.1.4.1', // Enhanced MR
   '1.2.840.10008.5.1.4.1.1.4.4', // Legacy Converted Enhanced MR
   '1.2.840.10008.5.1.4.1.1.130', // Enhanced PET
@@ -22,21 +26,23 @@ const FUNCTIONAL_GROUP_RESCALE = new Set([
 ]);
 
 const rescaleTag = (
-  metadata: DicomDataset | null | undefined,
+  metadata: DicomDataset | undefined,
   tag: string,
   frameIndex: number
 ) =>
-  FUNCTIONAL_GROUP_RESCALE.has(
-    trimDicomPadding(getDatasetTag(metadata, '00080016') ?? '')
-  )
+  FUNCTIONAL_GROUP_RESCALE.has(getDatasetText(metadata, Tags.SOPClassUID))
     ? getFrameTag(metadata, tag, frameIndex)
     : getDatasetTag(metadata, tag);
 
 export const readModalityRescale = (
-  metadata: DicomDataset | null | undefined,
+  metadata: DicomDataset | undefined,
   frameIndex = 0
 ) => ({
   // A zero slope reads as 1, as GDCM reads it.
-  rescaleSlope: numberOr(rescaleTag(metadata, '00281053', frameIndex), 1) || 1,
-  rescaleIntercept: numberOr(rescaleTag(metadata, '00281052', frameIndex), 0),
+  rescaleSlope:
+    numberOr(rescaleTag(metadata, Tags.RescaleSlope, frameIndex), 1) || 1,
+  rescaleIntercept: numberOr(
+    rescaleTag(metadata, Tags.RescaleIntercept, frameIndex),
+    0
+  ),
 });

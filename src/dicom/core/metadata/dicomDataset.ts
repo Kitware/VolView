@@ -21,15 +21,9 @@ type AttributeTag = { group: number; element: number };
 /** Text VRs of value multiplicity 1, whose backslash is a character. */
 const SINGLE_VALUED_TEXT_VRS = new Set(['LT', 'ST', 'UT']);
 
-/** VRs holding a number written as characters. */
-const DECIMAL_VRS = new Set(['DS', 'IS']);
-
 type DicomValues =
   /** A text VR, one entry per value, with the Specific Character Set applied. */
   | { kind: 'text'; values: string[] }
-  /** DS and IS: the numbers, next to the characters the file wrote. A value
-   * that is not a number is null rather than zero. */
-  | { kind: 'decimal'; values: Array<number | null>; text: string[] }
   /** A binary numeric VR. */
   | { kind: 'number'; values: number[] }
   /** AT, each value a referenced tag. */
@@ -52,17 +46,20 @@ export type DicomElement = {
 export type DicomDataset = {
   /** Elements in the order the parser reported them. */
   elements: DicomElement[];
-  /** (0008,0005) as this data set declares it, or null when it declares none. */
-  specificCharacterSet: string[] | null;
+  /** (0008,0005) as this data set declares it, absent when it declares none. */
+  specificCharacterSet?: string[];
 };
 
 const tagKey = (group: number, element: number) =>
   `${hex4(group)}${hex4(element)}`;
 
-const isPrivateElement = ({ group }: DicomElement) => (group & 1) === 1;
-
 export const findElement = (dataset: DicomDataset, tag: DicomTagKey) =>
   dataset.elements.find((element) => element.tag === tag);
+
+export function sequenceItems(dataset: DicomDataset, tag: DicomTagKey) {
+  const values = findElement(dataset, tag)?.values;
+  return values?.kind === 'sequence' ? values.items : [];
+}
 
 const isText = (value: ParsedValue): value is string =>
   typeof value === 'string';
@@ -72,12 +69,6 @@ const isNumber = (value: ParsedValue): value is number =>
 
 const isBytes = (value: ParsedValue): value is Uint8Array =>
   value instanceof Uint8Array;
-
-const decimalOf = (text: string) => {
-  const trimmed = trimDicomPadding(text);
-  const value = Number(trimmed);
-  return trimmed.length > 0 && Number.isFinite(value) ? value : null;
-};
 
 const attributeTagOf = (packed: number) => ({
   group: packed >>> 16,
@@ -100,7 +91,7 @@ const textValues = (
   const raw = values.join(VALUE_DELIMITER);
   return SINGLE_VALUED_TEXT_VRS.has(vr)
     ? [decode.value(raw)]
-    : decode.values(raw);
+    : decode.values(raw, vr);
 };
 
 const classifiedValues = (
@@ -110,8 +101,6 @@ const classifiedValues = (
 ): DicomValues => {
   if (vr === 'AT' && values.every(isNumber))
     return { kind: 'attributeTag', values: values.map(attributeTagOf) };
-  if (DECIMAL_VRS.has(vr) && values.every(isText))
-    return { kind: 'decimal', values: values.map(decimalOf), text: values };
   if (values.every(isText))
     return { kind: 'text', values: textValues(vr, values, decode) };
   if (values.every(isNumber)) return { kind: 'number', values };
@@ -126,7 +115,7 @@ const classifiedValues = (
 const elementValues = (
   parsed: ParsedElement,
   decode: CharacterSetDecoder,
-  charset: string[] | null
+  charset: string[] | undefined
 ): DicomValues => {
   if (parsed.unread)
     return {
@@ -145,7 +134,7 @@ const elementValues = (
 const buildElement = (
   parsed: ParsedElement,
   decode: CharacterSetDecoder,
-  charset: string[] | null
+  charset: string[] | undefined
 ): DicomElement => ({
   tag: tagKey(parsed.group, parsed.element),
   group: parsed.group,
@@ -161,18 +150,18 @@ const declaredCharacterSet = (elements: ParsedElement[]) => {
     (element) =>
       tagKey(element.group, element.element) === SPECIFIC_CHARACTER_SET
   );
-  return found ? found.values.filter(isText).map((name) => name.trim()) : null;
+  return found ? found.values.filter(isText).map(trimDicomPadding) : undefined;
 };
 
 function buildDataset(
   elements: ParsedElement[],
-  inherited: string[] | null,
+  inherited: string[] | undefined,
   inheritedDecoder?: CharacterSetDecoder
 ): DicomDataset {
   const declared = declaredCharacterSet(elements);
   const charset = declared ?? inherited;
   const decode =
-    declared === null && inheritedDecoder
+    declared === undefined && inheritedDecoder
       ? inheritedDecoder
       : characterSetDecoder(charset ?? []);
   return {
@@ -187,26 +176,28 @@ function buildDataset(
  * is filled in.
  */
 export const readDicomDataset = (bytes: Uint8Array) =>
-  buildDataset(parseDicomElements(bytes), null);
+  buildDataset(parseDicomElements(bytes), undefined);
 
 /** Image loading uses public attributes; private payloads stay in the source. */
-const withoutPrivateElements = (dataset: DicomDataset): DicomDataset => ({
-  ...dataset,
-  elements: dataset.elements
-    .filter((element) => !isPrivateElement(element))
+const publicElements = (elements: ParsedElement[]): ParsedElement[] =>
+  elements
+    .filter(({ group }) => (group & 1) === 0)
     .map((element) =>
-      element.values.kind === 'sequence'
-        ? {
-            ...element,
-            values: {
-              ...element.values,
-              items: element.values.items.map(withoutPrivateElements),
-            },
-          }
+      element.items
+        ? { ...element, items: element.items.map(publicElements) }
         : element
-    ),
-});
+    );
 
-/** The data set an instance carries, filtered where it is parsed. */
+/** The data set an instance carries, filtered before it is built. */
 export const readPublicDataset = (bytes: Uint8Array) =>
-  withoutPrivateElements(readDicomDataset(bytes));
+  buildDataset(publicElements(parseDicomElements(bytes)), undefined);
+
+type UnreadElement = { tag: DicomTagKey; reason: string };
+
+/** Every element, at any depth, whose value could not be read. */
+export const unreadElements = (dataset: DicomDataset): UnreadElement[] =>
+  dataset.elements.flatMap(({ tag, values }) => {
+    if (values.kind === 'unread') return [{ tag, reason: values.reason }];
+    if (values.kind === 'sequence') return values.items.flatMap(unreadElements);
+    return [];
+  });

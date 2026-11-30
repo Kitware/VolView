@@ -1,11 +1,16 @@
 import StreamingByteReader from './streamingByteReader';
 import { toAscii, asCoroutine, trimDicomPadding } from '../utils';
 import {
-  DEFLATED_EXPLICIT_VR_LITTLE_ENDIAN,
+  ELEMENT_HEAD_LENGTH,
   EXPLICIT_VR_BIG_ENDIAN,
   IMPLICIT_VR_LITTLE_ENDIAN,
+  LAYOUT_HEAD_LENGTH,
   PART_10_HEADER_LENGTH,
+  SHORT_LENGTH_VRS,
   UNDEFINED_LENGTH,
+  dataSetSyntax,
+  isDeflatedSyntax,
+  opensWithVr,
   sniffDicomLayout,
   type DicomLayout,
 } from '../metadata/dicomLayout';
@@ -43,9 +48,6 @@ const Tags = {
 };
 
 // VR reference: https://dicom.nema.org/medical/dicom/current/output/chtml/part05/sect_6.2.html
-// See: https://dicom.nema.org/medical/dicom/current/output/chtml/part05/chapter_7.html#sect_7.1.2
-// prettier-ignore
-const ExplicitVrLegacyDataElementFormat = new Set(["AE", "AS", "AT", "CS", "DA", "DS", "DT", "FL", "FD", "IS", "LO", "LT", "PN", "SH", "SL", "SS", "ST", "TM", "UI", "UL", "US"]);
 // prettier-ignore
 const ExplicitVrCannotHaveUndefinedLength = new Set(["SV", "UC", "UR", "UV", "UT"]);
 
@@ -148,7 +150,7 @@ function* readDataElement(reader: StreamingByteReader, opts: ParseOptions) {
 
   if (explicitVr) {
     vr = yield* reader.readAscii(2);
-    if (ExplicitVrLegacyDataElementFormat.has(vr)) {
+    if (SHORT_LENGTH_VRS.has(vr)) {
       length = yield* reader.readUint16({ littleEndian });
     } else {
       // Two reserved bytes precede the 32 bit length.
@@ -201,8 +203,11 @@ function* skipSequenceItem(reader: StreamingByteReader, opts: ParseOptions) {
     yield* reader.seek(itemByteLength);
     return;
   }
+  // Some writers encode items in the other VR form than their sequence.
+  const head = yield* reader.read(ELEMENT_HEAD_LENGTH, { peek: true });
   yield* readDataElementsUntil(reader, equalsToTag(Tags.ItemDelimiter), {
     ...opts,
+    explicitVr: opensWithVr(head),
     onDataElement: undefined,
   });
   yield* reader.seek(8);
@@ -246,7 +251,7 @@ function* skipSequenceValue(
 // Per Part 10: "File Meta Information shall be encoded using the Explicit VR Little Endian Transfer Syntax"
 const FILE_META_ENCODING = { explicitVr: true, littleEndian: true };
 
-/** Reads the file meta information and returns its transfer syntax. */
+/** Reads the file meta information and returns the transfer syntax it names. */
 function* readFileMetaInfo(
   reader: StreamingByteReader,
   onDataElement: DataElementCallback | undefined
@@ -259,10 +264,7 @@ function* readFileMetaInfo(
   );
   // Past group 0002 the data set's own encoding is unknown, pixels included.
   const [nextGroup] = yield* peekElementTag(reader, FILE_META_ENCODING);
-  if (nextGroup !== 0x0002)
-    throw new Error(
-      'Not a DICOM file: the file meta information names no transfer syntax'
-    );
+  if (nextGroup !== 0x0002) return undefined;
 
   const transferSyntaxUidElement = yield* readDataElement(
     reader,
@@ -282,8 +284,7 @@ function* readFileMetaInfo(
 
   // Compressed bytes can resemble meta elements. The complete reader will
   // locate the end of group 2 and inflate the dataset before walking it.
-  if (transferSyntaxUid === DEFLATED_EXPLICIT_VR_LITTLE_ENDIAN)
-    return transferSyntaxUid;
+  if (isDeflatedSyntax(transferSyntaxUid)) return transferSyntaxUid;
 
   // The meta group ends at the first element outside group 0002.
   // https://dicom.nema.org/medical/dicom/current/output/html/part10.html#table_7.1-1
@@ -298,9 +299,9 @@ function* readFileMetaInfo(
 type ReadDicomOptions = {
   stopAtElement: (group: number, element: number) => boolean;
   onDataElement?: DataElementCallback;
-  /** Called once the opening bytes say how the file is laid out. */
+  /** Called once the syntax of the data set is settled. */
   onLayout?(layout: DicomLayout): void;
-  /** Called once the file meta information or the layout names the syntax. */
+  /** Called with the syntax the data set is read in. */
   onTransferSyntax?(transferSyntaxUid: string): void;
 };
 
@@ -309,18 +310,19 @@ function* readDicomUntilPixelData(opts: ReadDicomOptions) {
 
   // Peeked rather than read: a file without the Part 10 preamble has its
   // first element at byte 0.
-  const head = yield* reader.read(PART_10_HEADER_LENGTH, { peek: true });
+  const head = yield* reader.read(LAYOUT_HEAD_LENGTH, { peek: true });
   const layout = sniffDicomLayout(head);
-  opts.onLayout?.(layout);
   if (layout.preamble) yield* reader.seek(PART_10_HEADER_LENGTH);
 
-  const transferSyntaxUid = layout.fileMeta
+  const named = layout.fileMeta
     ? yield* readFileMetaInfo(reader, opts.onDataElement)
-    : layout.transferSyntaxUid;
+    : undefined;
+  const first = yield* reader.read(ELEMENT_HEAD_LENGTH, { peek: true });
+  const transferSyntaxUid = dataSetSyntax(named, first);
+  opts.onLayout?.(layout);
   opts.onTransferSyntax?.(transferSyntaxUid);
   // A negative boundary asks the metadata loader to retain the complete file.
-  if (transferSyntaxUid === DEFLATED_EXPLICIT_VR_LITTLE_ENDIAN)
-    return { position: -1 };
+  if (isDeflatedSyntax(transferSyntaxUid)) return { position: -1 };
   const explicitVr = transferSyntaxUid !== IMPLICIT_VR_LITTLE_ENDIAN;
   const littleEndian = transferSyntaxUid !== EXPLICIT_VR_BIG_ENDIAN;
 

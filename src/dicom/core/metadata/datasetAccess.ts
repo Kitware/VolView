@@ -1,34 +1,32 @@
-import type { DicomDataset, DicomElement } from './dicomDataset';
+import {
+  findElement,
+  type DicomDataset,
+  type DicomElement,
+} from './dicomDataset';
+import { Tags } from './dicomTags';
 import { trimDicomPadding } from '../utils';
 
 /** Text and numeric values retain multiplicity; sequences and opaque bytes do not become text. */
 function getElementText({ values }: DicomElement) {
-  switch (values.kind) {
-    case 'text':
-    case 'number':
-      return values.values.join('\\');
-    case 'decimal':
-      return values.text.join('\\');
-    default:
-      return undefined;
-  }
+  return values.kind === 'text' || values.kind === 'number'
+    ? values.values.join('\\')
+    : undefined;
 }
 
-export function getDatasetTag(
-  dataset: DicomDataset | null | undefined,
-  tag: string
-) {
-  const element = dataset?.elements.find((entry) => entry.tag === tag);
+export function getDatasetTag(dataset: DicomDataset | undefined, tag: string) {
+  const element = dataset && findElement(dataset, tag);
   return element ? getElementText(element) : undefined;
 }
 
-export const getDatasetModality = (dataset: DicomDataset | null | undefined) =>
-  trimDicomPadding(getDatasetTag(dataset, '00080060') ?? '') || null;
+/** The tag's text without DICOM padding; empty when absent. */
+export const getDatasetText = (
+  dataset: DicomDataset | undefined,
+  tag: string
+) => trimDicomPadding(getDatasetTag(dataset, tag) ?? '');
 
-export const getDatasetPhotometric = (
-  dataset: DicomDataset | null | undefined
-) => trimDicomPadding(getDatasetTag(dataset, '00280004') ?? '') || null;
+export const getDatasetModality = (dataset: DicomDataset | undefined) =>
+  getDatasetText(dataset, Tags.Modality) || undefined;
 
 /** Low values display bright; decoders keep stored values and displays invert. */
-export const isMonochrome1 = (dataset: DicomDataset | null | undefined) =>
-  getDatasetPhotometric(dataset) === 'MONOCHROME1';
+export const isMonochrome1 = (dataset: DicomDataset | undefined) =>
+  getDatasetText(dataset, Tags.PhotometricInterpretation) === 'MONOCHROME1';

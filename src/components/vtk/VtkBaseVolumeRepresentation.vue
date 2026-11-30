@@ -4,8 +4,6 @@ import {
   computed,
   inject,
   watchEffect,
-  watch,
-  shallowRef,
   Ref,
   onScopeDispose,
 } from 'vue';
@@ -82,25 +80,19 @@ rep.property.setSpecular(DEFAULT_SPECULAR);
   onVTKEvent(obj, 'onModified', view.requestRender);
 });
 
-// watch for updated extents
-const updatedExtents = shallowRef<Extent[]>([]);
+// The mapper clears the property's extents once it uploads them.
 useEventListener(
   // Only a DICOM volume emits this; other images never trigger it.
   image as Ref<DicomVolumeImage | null>,
   'extentLoaded',
   (extent: Extent) => {
-    updatedExtents.value = [...updatedExtents.value, extent];
+    rep.property.setUpdatedExtents([
+      ...rep.property.getUpdatedExtents(),
+      extent,
+    ]);
+    view.requestRender();
   }
 );
-
-watch(updatedExtents, (current, old) => {
-  const startOffset = old.length;
-  rep.property.setUpdatedExtents([
-    ...rep.property.getUpdatedExtents(),
-    ...current.slice(startOffset),
-  ]);
-  view.requestRender();
-});
 
 // cinematic volume rendering
 const cvrParams = computed(() => coloringConfig.value?.cvr);

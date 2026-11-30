@@ -7,6 +7,7 @@ import {
 } from '../pageobjects/volview.page';
 import { ONE_CT_SLICE_DICOM, MINIMAL_DICOM } from '../datasets';
 import { displayedWindow } from './octTestUtils';
+import { enhancedFixtureBytes } from '../fixtures/dicom-pages/enhancedFixtures';
 
 async function setManualWindow(
   page: Page,
@@ -76,6 +77,21 @@ test.describe('VolView windowing configuration', () => {
   }) => {
     await utils.openUrls([ONE_CT_SLICE_DICOM]);
     await expectWindowLevel(page, volview, 410, 70);
+  });
+
+  test('should use the window an enhanced image declares for its frames', async ({
+    page,
+    volview,
+    scratch,
+  }) => {
+    const file = 'enhanced-frame-window.dcm';
+    scratch.writeFile(
+      file,
+      enhancedFixtureBytes({ pixelValues: [0, 1], sharedWindow: [40, 400] })
+    );
+    await volview.open(`?urls=[tmp/${file}]`);
+    await volview.waitForViews();
+    await expectWindowLevel(page, volview, 400, 40);
   });
 
   test('should use auto windowing for DICOM without window/level metadata', async ({

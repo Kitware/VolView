@@ -3,12 +3,15 @@ import { createPinia, setActivePinia } from 'pinia';
 import type { Instance } from '@/src/dicom/core/instance/readInstance';
 import {
   buildStateIDToStoreID,
+  findSplitStateDatasets,
   importDicomInstanceSources,
 } from '@/src/io/import/importDataSources';
-import type { DicomInstanceSource } from '@/src/io/import/dataSource';
+import type {
+  DataSource,
+  DicomInstanceSource,
+} from '@/src/io/import/dataSource';
 import { useDICOMStore } from '@/src/store/datasets-dicom';
 import { useDatasetStore } from '@/src/store/datasets';
-import { useImageCacheStore } from '@/src/store/image-cache';
 import {
   acquisition,
   ALLOCATION_FAILURE,
@@ -19,6 +22,7 @@ import {
   sopsOfDataset,
   sourceFor,
   splitting,
+  temporalPhases,
   unallocatableFor,
 } from '@/src/store/__tests__/dicomImportFixtures';
 
@@ -30,86 +34,96 @@ const restored = (instance: Instance, stateID: string) => ({
   stateFileLeaf: { stateID },
 });
 
+/** A member of the volume a restored session saved as `stateID`. */
+const savedMember = (instance: Instance, stateID: string) => ({
+  ...sourceFor(instance),
+  stateFileLeaf: { stateID, savedVolume: true as const },
+});
+
 const idsOf = (loadables: { dataID: string }[]) =>
   loadables.map(({ dataID }) => dataID);
+
+/** The datasets the import leaves saved, by id. */
+const recordDatasets = () => {
+  const saved: Record<string, DataSource> = {};
+  const datasets = {
+    addDataSources: (loaded: { dataID: string; dataSource: DataSource }[]) =>
+      loaded.forEach(({ dataID, dataSource }) => {
+        saved[dataID] = dataSource;
+      }),
+  };
+  return { saved, datasets };
+};
+type Datasets = ReturnType<typeof recordDatasets>['datasets'];
+
+const savedSops = (saved: Record<string, DataSource>) =>
+  Object.fromEntries(
+    Object.entries(saved).map(([id, source]) => [id, sopsOfDataset(source)])
+  );
 
 describe('importDicomInstanceSources with a given commit', () => {
   const sources = (...sops: string[]) =>
     sops.map((sop) => sourceFor(sliceFor({ sop })));
-
-  it('returns a stable order regardless of series commit order', () => {
-    const [a, b] = sources('a', 'b');
-    const { loadables } = importDicomInstanceSources([a, b], () => ({
-      volumes: { b: [b.instance], a: [a.instance] },
+  /** A commit whose images read every member they hold, `batch` being the copies this import brought. */
+  const committed =
+    (volumes: Record<string, Instance[]>) => (batch: Instance[]) => ({
+      volumes,
+      supplied: Object.fromEntries(
+        Object.entries(volumes).map(([id, members]) => [
+          id,
+          members.filter((member) => batch.includes(member)),
+        ])
+      ),
       failures: [],
-    }));
-    expect(idsOf(loadables)).toEqual(['a', 'b']);
+    });
+
+  it('keeps the order the store lists volumes in', () => {
+    const [a, b] = sources('a', 'b');
+    const { loadables } = importDicomInstanceSources(
+      [a, b],
+      committed({ b: [b.instance], a: [a.instance] })
+    );
+    expect(idsOf(loadables)).toEqual(['b', 'a']);
   });
 
   it('maps only leaves supplied by this restore while saving full membership', () => {
+    const { saved, datasets } = recordDatasets();
     const previous = restored(sliceFor({ sop: 'previous' }), '1');
-    importDicomInstanceSources([previous], (instances) => ({
-      volumes: { existing: instances },
-      failures: [],
-    }));
+    importDicomInstanceSources(
+      [previous],
+      (instances) => committed({ existing: instances })(instances),
+      datasets
+    );
     const current = restored(sliceFor({ sop: 'current' }), '2');
     const other = restored(sliceFor({ sop: 'other' }), '1');
-    const { loadables } = importDicomInstanceSources([current, other], () => ({
-      volumes: {
+    const { loadables } = importDicomInstanceSources(
+      [current, other],
+      committed({
         existing: [previous.instance, current.instance],
         other: [other.instance],
-      },
-      failures: [],
-    }));
+      }),
+      datasets
+    );
     expect(buildStateIDToStoreID(loadables)).toEqual({
       1: 'other',
       2: 'existing',
     });
-    expect(sopsOfDataset(useDatasetStore().getDataSource('existing'))).toEqual([
-      'previous',
-      'current',
-    ]);
-  });
-
-  // A dissolved id is removed during the commit, as the store does it.
-  it('inherits a moved member and drops the dissolved dataset', () => {
-    const datasetStore = useDatasetStore();
-    const [a, b, c] = sources('sop-a', 'sop-b', 'sop-c');
-    const load = (
-      supplied: DicomInstanceSource[],
-      volumes: Record<string, Instance[]>,
-      dissolved: string[] = []
-    ) =>
-      importDicomInstanceSources(
-        supplied,
-        (_instances, { removeDissolved }) => {
-          dissolved.forEach(removeDissolved);
-          return { volumes, failures: [] };
-        }
-      );
-
-    load([a, b], { 'vol-1': [a.instance], 'vol-2': [b.instance] });
-    expect(datasetStore.getDataSource('vol-2')).toBeDefined();
-
-    load([c], { 'vol-1': [a.instance, b.instance, c.instance] }, ['vol-2']);
-
-    expect(datasetStore.getDataSource('vol-2')).toBeUndefined();
-    expect(sopsOfDataset(datasetStore.getDataSource('vol-1'))).toEqual([
-      'sop-a',
-      'sop-b',
-      'sop-c',
-    ]);
+    expect(sopsOfDataset(saved.existing)).toEqual(['previous', 'current']);
   });
 });
 
 describe('importDicomInstanceSources through the DICOM store', () => {
-  const loadSources = (sources: DicomInstanceSource[]) => {
+  const loadSources = (sources: DicomInstanceSource[], datasets?: Datasets) => {
     const { createImage } = imageFactory();
-    return importDicomInstanceSources(sources, (batch, hooks) =>
-      useDICOMStore().importInstances(batch, { createImage, ...hooks })
+    return importDicomInstanceSources(
+      sources,
+      (batch, hooks) =>
+        useDICOMStore().importInstances(batch, { createImage, ...hooks }),
+      datasets
     );
   };
-  const load = (instances: Instance[]) => loadSources(instances.map(sourceFor));
+  const load = (instances: Instance[], datasets?: Datasets) =>
+    loadSources(instances.map(sourceFor), datasets);
 
   const failedSops = ({ failures }: ReturnType<typeof load>) =>
     failures.map(({ error, sources }) => [
@@ -130,113 +144,164 @@ describe('importDicomInstanceSources through the DICOM store', () => {
     ]);
   });
 
-  it('leaves the dataset list and its provenance unchanged when a commit fails', () => {
-    const { zero, one, two, three } = splitting();
-    const datasetStore = useDatasetStore();
-    const [id] = idsOf(load([one, three]).loadables);
+  it('blames every source of a series whose collection fails', () => {
+    const result = load([
+      sliceFor({ sop: 'a', z: 0 }),
+      unallocatableFor({ sop: 'scout' }),
+      sliceFor({ sop: 'b', z: 1 }),
+    ]);
 
-    const result = load([zero, two, unallocatableFor({ sop: 'scout' })]);
-
-    expect(result.loadables).toEqual([]);
     expect(failedSops(result)).toEqual([
-      [expect.stringMatching(ALLOCATION_FAILURE), ['sop-0', 'sop-2', 'scout']],
+      [expect.stringMatching(ALLOCATION_FAILURE), ['a', 'scout', 'b']],
     ]);
-    expect(datasetStore.idsAsSelections).toEqual([id]);
-    expect(sopsOfDataset(datasetStore.getDataSource(id))).toEqual([
-      'sop-1',
-      'sop-3',
-    ]);
-    expect(Object.keys(useImageCacheStore().imageById)).toEqual([id]);
+    expect(result.loadables).toEqual([]);
   });
 
   it('reports what a committed series landed beside the one that failed', () => {
     const { zero, one, two, three } = splitting();
-    const datasetStore = useDatasetStore();
-    const [dissolvedId] = idsOf(load([one, three]).loadables);
+    const { saved, datasets } = recordDatasets();
+    const [keptId] = idsOf(load([one, three], datasets).loadables);
 
-    const result = load([
-      zero,
-      two,
-      unallocatableFor({ sop: 'other', series: OTHER_SERIES_UID }),
-    ]);
+    const result = load(
+      [zero, two, unallocatableFor({ sop: 'other', series: OTHER_SERIES_UID })],
+      datasets
+    );
 
     // A committed series must not be reported as loaded and failed at once.
     expect(failedSops(result)).toEqual([
       [expect.stringMatching(ALLOCATION_FAILURE), ['other']],
     ]);
-    // The committed series dissolved this collection, so its dataset went.
     const ids = idsOf(result.loadables);
     expect(ids).toHaveLength(2);
-    expect(ids).not.toContain(dissolvedId);
-    expect([...datasetStore.idsAsSelections].sort()).toEqual([...ids].sort());
+    expect(ids).not.toContain(keptId);
+    expect(savedSops(saved)[keptId]).toEqual(['sop-1', 'sop-3']);
+    expect(Object.values(savedSops(saved)).sort()).toEqual([
+      ['sop-0'],
+      ['sop-1', 'sop-3'],
+      ['sop-2'],
+    ]);
+  });
+
+  it('returns the parts of a split series in numeric order', () => {
+    const phases = temporalPhases(12);
+
+    const { loadables } = load(phases.flat());
+
     expect(
-      ids.map((id) => sopsOfDataset(datasetStore.getDataSource(id)))
-    ).toContainEqual(['sop-0', 'sop-1']);
+      loadables.map(({ dataSource }) => sopsOfDataset(dataSource)[0])
+    ).toEqual(phases.map(([first]) => sopOf(first)));
   });
 
   it('grows a volume after the user removed its sibling', () => {
-    const datasetStore = useDatasetStore();
-    const loaded = idsOf(
-      load([
-        sliceFor({ sop: 'scout', rows: '8' }),
-        sliceFor({ sop: 'a', z: 0 }),
-        sliceFor({ sop: 'b', z: 1 }),
-      ]).loadables
-    );
+    const { loadables } = load([
+      sliceFor({ sop: 'scout', rows: '8' }),
+      sliceFor({ sop: 'a', z: 0 }),
+      sliceFor({ sop: 'b', z: 1 }),
+    ]);
     const idOf = (sops: string[]) =>
-      loaded.find(
-        (id) =>
-          sopsOfDataset(datasetStore.getDataSource(id)).join() === sops.join()
-      )!;
-    const scoutId = idOf(['scout']);
+      loadables.find(
+        ({ dataSource }) => sopsOfDataset(dataSource).join() === sops.join()
+      )!.dataID;
     const id = idOf(['a', 'b']);
 
-    datasetStore.remove(scoutId);
-    load([sliceFor({ sop: 'c', z: 2 })]);
+    useDatasetStore().remove(idOf(['scout']));
+    const { saved, datasets } = recordDatasets();
+    load([sliceFor({ sop: 'c', z: 2 })], datasets);
 
-    expect(sopsOfDataset(datasetStore.getDataSource(id))).toEqual([
-      'a',
-      'b',
-      'c',
-    ]);
-    expect(datasetStore.idsAsSelections).toEqual([id]);
+    expect(savedSops(saved)).toEqual({ [id]: ['a', 'b', 'c'] });
   });
 
   it('repartitions saved provenance when a later import splits the series', () => {
-    const datasetStore = useDatasetStore();
+    const { saved, datasets } = recordDatasets();
     const first = acquisition('1', [0, 2.5, 5]);
     const second = acquisition('2', [0.75, 3.25, 5.75]);
 
-    const [firstId] = idsOf(load(first).loadables);
-    // The first pass is relabelled, which is not a volume this import loaded.
-    const [secondId, ...others] = idsOf(load(second).loadables);
+    const [firstId] = idsOf(load(first, datasets).loadables);
+    // The first pass is relabeled, which is not a volume this import loaded.
+    const [secondId, ...others] = idsOf(load(second, datasets).loadables);
 
     expect(others).toEqual([]);
     expect(secondId).not.toBe(firstId);
     // Each dataset saves exactly its own pass, so a restore replans them the
     // same way and binds saved state to the right volume.
-    expect(sopsOfDataset(datasetStore.getDataSource(firstId))).toEqual(
-      first.map(sopOf)
-    );
-    expect(sopsOfDataset(datasetStore.getDataSource(secondId))).toEqual(
-      second.map(sopOf)
-    );
+    expect(sopsOfDataset(saved[firstId])).toEqual(first.map(sopOf));
+    expect(sopsOfDataset(saved[secondId])).toEqual(second.map(sopOf));
   });
 
-  it('binds both saved volumes to the one they now restore as', () => {
-    // Without the first pass's last slice the passes no longer overlap.
-    const first = acquisition('1', [0, 2.5]);
-    const second = acquisition('2', [4, 6.5, 9]);
+  // Without the first pass's last slice the passes no longer overlap, so a
+  // fresh plan makes them one volume.
+  const passes = () => ({
+    first: acquisition('1', [0, 2.5]),
+    second: acquisition('2', [4, 6.5, 9]),
+  });
 
+  it('restores each saved volume as its own volume', () => {
+    const { first, second } = passes();
     const { loadables } = loadSources([
-      ...first.map((instance) => restored(instance, 'pass-1')),
-      ...second.map((instance) => restored(instance, 'pass-2')),
+      ...first.map((instance) => savedMember(instance, 'pass-1')),
+      ...second.map((instance) => savedMember(instance, 'pass-2')),
     ]);
 
+    const restoredAs = buildStateIDToStoreID(loadables);
+    const sopsOf = (stateID: string) =>
+      sopsOfDataset(
+        loadables.find(({ dataID }) => dataID === restoredAs[stateID])
+          ?.dataSource
+      );
+    expect(sopsOf('pass-1')).toEqual(first.map(sopOf));
+    expect(sopsOf('pass-2')).toEqual(second.map(sopOf));
+  });
+
+  /** Loads slices of a series, then restores a session that saved `saved` as one volume. */
+  const restoreOver = (loaded: number[], saved: number[]) => {
+    const slices = (zs: number[]) =>
+      zs.map((z) => sliceFor({ sop: `s${z}`, z }));
+    const [loadedId] = idsOf(load(slices(loaded)).loadables);
+    const { loadables } = loadSources(
+      slices(saved).map((instance) => savedMember(instance, 'vol'))
+    );
+    return { loadedId, loadables };
+  };
+
+  it('grows a loaded volume into the saved volume that holds it', () => {
+    const { loadedId, loadables } = restoreOver([0, 1], [0, 1, 2, 3]);
+
+    expect(buildStateIDToStoreID(loadables)).toEqual({ vol: loadedId });
+    expect(
+      loadables.map(({ dataID, dataSource }) => [
+        dataID,
+        sopsOfDataset(dataSource),
+      ])
+    ).toEqual([[loadedId, ['s0', 's1', 's2', 's3']]]);
+  });
+
+  it.each([
+    { side: 'before', loaded: [0, 1], saved: [1, 2, 3] },
+    { side: 'after', loaded: [2, 3], saved: [0, 1, 2] },
+  ])(
+    'keeps apart a loaded volume that reaches $side the saved volume holding part of it',
+    ({ loaded, saved }) => {
+      const { loadedId, loadables } = restoreOver(loaded, saved);
+
+      const { vol } = findSplitStateDatasets(loadables);
+      expect(vol).toHaveLength(2);
+      expect(vol).toContain(loadedId);
+    }
+  );
+
+  it('binds every per-file dataset to the one volume its files make', () => {
+    const { first, second } = passes();
+    const stateIDs = [...first, ...second].map((_, index) => `file-${index}`);
+
+    const { loadables } = loadSources(
+      [...first, ...second].map((instance, index) =>
+        restored(instance, stateIDs[index])
+      )
+    );
+
     const [mergedId] = idsOf(loadables);
-    expect(buildStateIDToStoreID(loadables)).toEqual({
-      'pass-1': mergedId,
-      'pass-2': mergedId,
-    });
+    expect(buildStateIDToStoreID(loadables)).toEqual(
+      Object.fromEntries(stateIDs.map((stateID) => [stateID, mergedId]))
+    );
   });
 });

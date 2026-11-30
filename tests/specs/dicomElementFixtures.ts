@@ -1,12 +1,11 @@
 import {
   attributeTagValue,
-  buildSyntheticCineDicom,
   buildSyntheticDicom,
   combine,
+  elementHeader,
   rawElement,
+  sequence,
   SyntheticSliceOptions,
-  undefinedLengthItem,
-  undefinedLengthSequence,
 } from './syntheticDicom';
 
 const bytes = (...values: number[]) => new Uint8Array(values);
@@ -96,8 +95,7 @@ export const KATAKANA_NAME = 'ｱｲｳ^ｴｵ';
 export const KATAKANA_NAME_BYTES = bytes(0xb1, 0xb2, 0xb3, 0x5e, 0xb4, 0xb5);
 
 // Half width katakana and JIS X 0208 runs in one value, which ISO 2022 allows
-// and no single decoder covers. GDCM stops at the first escape here, so this
-// fixture stays out of the differential corpus.
+// and no single decoder covers.
 export const MIXED_JIS_NAME = 'ﾔﾏﾀﾞ^ﾀﾛｳ=山田^太郎';
 export const MIXED_JIS_NAME_BYTES = combine(
   bytes(0xd4, 0xcf, 0xc0, 0xde),
@@ -142,6 +140,17 @@ export const MIXED_VR_ELEMENTS = [
   ),
 ];
 
+/**
+ * Shared Functional Groups whose Pixel Measures item holds a Pixel Spacing
+ * that declares more bytes than the item has, while every enclosing length is
+ * right. Sorts after (0028,1053).
+ */
+export const UNREADABLE_PIXEL_MEASURES = sequence(0x5200, 0x9229, [
+  sequence(0x0028, 0x9110, [
+    combine(elementHeader(0x0028, 0x0030, 'DS', 64), ascii('0.5\\0.5 ')),
+  ]),
+]);
+
 /** Fixed UIDs, so a fixture's tag values are the same on every run. */
 const sliceOptions = (
   overrides: Partial<SyntheticSliceOptions> = {}
@@ -157,176 +166,3 @@ const sliceOptions = (
 
 export const buildSlice = (overrides: Partial<SyntheticSliceOptions> = {}) =>
   buildSyntheticDicom(sliceOptions(overrides));
-
-/**
- * Every shape `tests/specs/syntheticDicom.ts` can emit, one entry per encoding
- * or value-formatting concern the tag reader has to get right. `itkDivergence`
- * names the tags where the itk-wasm reader is known to depart from the
- * standard, with the value this reader returns instead.
- */
-export const tagReaderCorpus = (): Array<{
-  name: string;
-  bytes: Uint8Array;
-  itkDivergence?: Record<string, string>;
-}> => [
-  { name: 'explicit VR little endian', bytes: buildSlice() },
-  {
-    name: 'implicit VR little endian',
-    bytes: buildSlice({ implicitVr: true }),
-  },
-  {
-    name: '8 bit pixels',
-    bytes: buildSlice({
-      bitsAllocated: 8,
-      bitsStored: 8,
-      highBit: 7,
-      rows: 3,
-      cols: 5,
-      pixelValue: 3,
-    }),
-  },
-  {
-    name: 'signed pixels',
-    bytes: buildSlice({ pixelRepresentation: 1, pixelValue: 0xfff0 }),
-  },
-  {
-    name: 'rescale, slice spacing and a CT modality',
-    bytes: buildSlice({
-      modality: 'CT',
-      rescaleSlope: 2.5,
-      rescaleIntercept: -1024,
-      spacingBetweenSlices: 1.5,
-      sliceThickness: 2,
-    }),
-  },
-  {
-    name: 'fractional and negative geometry',
-    bytes: buildSlice({
-      imageOrientationPatient: [1, 0, 0, 0, -1, 0],
-      imagePositionPatient: [1.5, -2, 3],
-      pixelSpacing: [0.5, 0.75],
-    }),
-  },
-  {
-    name: 'odd length UIDs and a person name',
-    bytes: buildSlice({
-      studyUid: '1.2.3',
-      seriesUid: '1.2.4',
-      sopUid: '1.2.5',
-      patientName: 'DOE^JOHN',
-    }),
-  },
-  {
-    name: 'zero length patient name',
-    bytes: buildSlice({ patientNameBytes: new Uint8Array(0) }),
-  },
-  {
-    name: 'ultrasound region sequence',
-    bytes: buildSlice({
-      ultrasoundRegion: { physicalDeltaX: 0.1, physicalDeltaY: 0.2 },
-    }),
-  },
-  {
-    name: 'implicit VR ultrasound region sequence',
-    bytes: buildSlice({
-      implicitVr: true,
-      ultrasoundRegion: { physicalDeltaX: 0.1, physicalDeltaY: 0.2 },
-    }),
-  },
-  {
-    name: 'ISO 2022 IR 87 japanese name',
-    bytes: buildSlice({
-      specificCharacterSet: JAPANESE_CHARACTER_SET,
-      patientNameBytes: JAPANESE_NAME_BYTES,
-    }),
-  },
-  {
-    // A sequence item may declare a character set of its own, which every
-    // Japanese and Korean study writes as a default plus an extension.
-    name: 'ISO 2022 IR 87 japanese name with a sequence item character set',
-    bytes: buildSlice({
-      specificCharacterSet: JAPANESE_CHARACTER_SET,
-      patientNameBytes: JAPANESE_NAME_BYTES,
-      extraElements: [
-        undefinedLengthSequence(
-          0x0040,
-          0x0275,
-          undefinedLengthItem(
-            combine(
-              rawElement(0x0008, 0x0005, 'CS', ascii(JAPANESE_CHARACTER_SET)),
-              rawElement(0x0010, 0x0010, 'PN', JAPANESE_NAME_BYTES)
-            )
-          )
-        ),
-      ],
-    }),
-  },
-  {
-    name: 'ISO 2022 IR 149 korean name',
-    bytes: buildSlice({
-      specificCharacterSet: 'ISO 2022 IR 6\\ISO 2022 IR 149',
-      patientNameBytes: KOREAN_NAME_BYTES,
-    }),
-  },
-  {
-    name: 'ISO 2022 IR 58 chinese name',
-    bytes: buildSlice({
-      specificCharacterSet: 'ISO 2022 IR 6\\ISO 2022 IR 58',
-      patientNameBytes: CHINESE_NAME_BYTES,
-    }),
-  },
-  {
-    name: 'GB18030 chinese name',
-    bytes: buildSlice({
-      specificCharacterSet: 'GB18030',
-      patientNameBytes: GB18030_NAME_BYTES,
-    }),
-  },
-  {
-    name: 'ISO_IR 192 utf-8 name',
-    bytes: buildSlice({
-      specificCharacterSet: 'ISO_IR 192',
-      patientNameBytes: UTF8_NAME_BYTES,
-    }),
-  },
-  {
-    name: 'ISO_IR 100 latin-1 name',
-    bytes: buildSlice({
-      specificCharacterSet: 'ISO_IR 100',
-      patientNameBytes: LATIN1_NAME_BYTES,
-    }),
-  },
-  {
-    name: 'binary, attribute tag, float and private elements',
-    bytes: buildSlice({ extraElements: MIXED_VR_ELEMENTS }),
-  },
-  {
-    name: 'implicit VR binary, attribute tag, float and private elements',
-    bytes: buildSlice({ implicitVr: true, extraElements: MIXED_VR_ELEMENTS }),
-  },
-  {
-    name: 'ISO 2022 IR 13 half width katakana name',
-    bytes: buildSlice({
-      specificCharacterSet: 'ISO 2022 IR 13\\ISO 2022 IR 87',
-      patientNameBytes: KATAKANA_NAME_BYTES,
-    }),
-    // GDCM converts every string VR under the declared character set, so its
-    // CS and DS values carry the JIS X 0201 yen sign where the file wrote the
-    // 0x5c value delimiter. PS3.5 6.1.2 limits that conversion to SH, LO, ST,
-    // PN, LT, UC and UT, and the delimiter is never part of a value.
-    itkDivergence: {
-      '0008|0005': 'ISO 2022 IR 13\\ISO 2022 IR 87 ',
-      '0020|0032': '0\\0\\0 ',
-      '0020|0037': '1\\0\\0\\0\\1\\0 ',
-      '0028|0030': '1\\1 ',
-    },
-  },
-  {
-    name: 'multi frame cine',
-    bytes: buildSyntheticCineDicom({
-      studyUid: '1.2.826.0.1.3680043.10.999.4',
-      seriesUid: '1.2.826.0.1.3680043.10.999.5',
-      sopUid: '1.2.826.0.1.3680043.10.999.6',
-    }),
-  },
-];

@@ -3,10 +3,14 @@ import { fromBlob, type ByteSource } from '@/src/dicom/core/source/byteSource';
 import { readInstance } from '@/src/dicom/core/instance/readInstance';
 import { Tags } from '@/src/dicom/core/metadata/dicomTags';
 import type { DicomDataset } from '@/src/dicom/core/metadata/dicomDataset';
-import { buildSyntheticCineDicom } from '@/tests/specs/syntheticDicom';
+import type { Instance } from '@/src/dicom/core/instance/readInstance';
+import {
+  buildSyntheticCineDicom,
+  encapsulatedPixelData,
+} from '@/tests/specs/syntheticDicom';
 import { datasetFromTags } from '@/tests/dicomDataset';
 import DicomCineImage from '../DicomCineImage';
-import { cineInstance, TS_JPEG_BASELINE } from './cineFixtures';
+import { cineInstance, offlineOnce, TS_JPEG_BASELINE } from './cineFixtures';
 
 type Region = Record<'deltaX' | 'deltaY' | 'unitsX' | 'unitsY', string>;
 
@@ -51,25 +55,6 @@ const load = (image: DicomCineImage) => {
 
 const scalarsOf = (image: DicomCineImage) =>
   Array.from(image.getVtkImageData().getPointData().getScalars().getData());
-
-/** A clip whose first pixel read fails and whose later reads succeed. */
-const offlineOnce = () => {
-  const pixels = fromBlob(
-    new Blob([Uint8Array.from([9, 9, 9, 9, 8, 8, 8, 8])])
-  );
-  let reads = 0;
-  const source: ByteSource = {
-    read: (signal, range) => {
-      reads += 1;
-      if (reads === 1)
-        return new ReadableStream({
-          start: (controller) => controller.error(new Error('offline')),
-        });
-      return pixels.read(signal, range);
-    },
-  };
-  return { ...cineInstance(), source };
-};
 
 describe('DicomCineImage spacing', () => {
   it('uses the first spatial 2D ultrasound region instead of the first region overall', () => {
@@ -182,6 +167,93 @@ describe('DicomCineImage loading', () => {
     expect(await image.getThumbnail()).toBeNull();
     expect(await load(image)).toEqual([]);
     expect(await image.getThumbnail()).toBe(`2x2:${Array(12).fill(9)}`);
+    image.dispose();
+  });
+
+  it('shows the first frame once playback reads it after a failed load', async () => {
+    const image = new DicomCineImage(offlineOnce());
+    expect((await load(image)).map(({ message }) => message)).toEqual([
+      'offline',
+    ]);
+
+    await image.getFrame(0);
+
+    expect(image.getStatus()).toBe('complete');
+    expect(scalarsOf(image)).toEqual(Array(12).fill(9));
+    image.dispose();
+  });
+
+  it('reads a copy supplied after its first frame fails to decode', async () => {
+    const reads: string[] = [];
+    const recording = (instance: Instance, name: string): Instance => ({
+      ...instance,
+      source: {
+        read: (signal, range) => {
+          reads.push(name);
+          return instance.source.read(signal, range);
+        },
+      },
+    });
+    // Two one-fragment frames that are no JPEG codestream.
+    const undecodable = () =>
+      cineInstance(
+        {},
+        {
+          transferSyntaxUid: TS_JPEG_BASELINE,
+          pixels: encapsulatedPixelData({
+            frames: [0, 1].map(() => [Uint8Array.from([0xff, 0xd8, 0, 0])]),
+          }),
+        }
+      );
+    const image = new DicomCineImage(recording(undecodable(), 'first'));
+    expect(await load(image)).not.toEqual([]);
+
+    image.resupply(recording(undecodable(), 'copy'));
+    await load(image);
+
+    expect(reads).toEqual(['first', 'copy']);
+    image.dispose();
+  });
+
+  it('reads a copy supplied while the first read is in flight once', async () => {
+    const reads: string[] = [];
+    let failFirst: (error: Error) => void = () => {};
+    const fourFrames = () =>
+      cineInstance(
+        { [Tags.NumberOfFrames]: '4' },
+        { pixels: new Uint8Array(16) }
+      );
+    const image = new DicomCineImage({
+      ...fourFrames(),
+      source: {
+        read: () => {
+          reads.push('first');
+          return new ReadableStream({
+            start: (controller) => {
+              failFirst = (error) => controller.error(error);
+            },
+          });
+        },
+      },
+    });
+    image.startLoad();
+
+    const copy = fourFrames();
+    image.resupply({
+      ...copy,
+      source: {
+        read: (signal, range) => {
+          reads.push('copy');
+          return copy.source.read(signal, range);
+        },
+      },
+    });
+    const loaded = load(image);
+    failFirst(new Error('offline'));
+
+    expect(await loaded).toEqual([]);
+    await image.getFrame(3);
+    expect(reads).toEqual(['first', 'copy']);
     image.dispose();
   });
 

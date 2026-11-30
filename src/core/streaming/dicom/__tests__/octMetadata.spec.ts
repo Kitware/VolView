@@ -560,7 +560,7 @@ describe('structured OCT application metadata', () => {
     const file = enhancedFile([], [element('00180088', 'DS', '0.2')]);
     const dataset = readDicomDataset(new Uint8Array(await file.arrayBuffer()));
     const count = dataset.elements.find((entry) => entry.tag === '00280008')!;
-    count.values = { kind: 'decimal', values: [3], text: ['3'] };
+    count.values = { kind: 'text', values: ['3'] };
     const projected = new Map(enFaceTags(dataset));
 
     expect(projected.get(Tags.PixelSpacing)).toBe('0.01\\0.02');
