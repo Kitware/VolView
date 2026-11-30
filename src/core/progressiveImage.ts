@@ -1,5 +1,6 @@
 import { computed, effectScope, ref, Ref } from 'vue';
 import mitt from 'mitt';
+import type { Instance } from '@/src/dicom/core/instance/readInstance';
 import vtkImageData from '@kitware/vtk.js/Common/DataModel/ImageData';
 import { ImageMetadata } from '@/src/types/image';
 import { onVTKEvent } from '@/src/composables/onVTKEvent';
@@ -35,6 +36,8 @@ export type ProgressiveImage = {
   getThumbnail(): Promise<string | undefined>;
   // Grows when a thumbnail returned earlier no longer shows the image.
   thumbnailRevision: Readonly<Ref<number>>;
+  // The DICOM instances the image is built from; empty for other sources.
+  getInstances(): readonly Instance[];
   addEventListener<T extends keyof ProgressiveImageEvents>(
     type: T,
     callback: (info: ProgressiveImageEvents[T]) => void
@@ -195,6 +198,10 @@ export abstract class BaseProgressiveImage<
     if (this.status.value === status) return;
     this.status.value = status;
     this.events.emit('status', status);
+  }
+
+  getInstances(): readonly Instance[] {
+    return [];
   }
 
   abstract startLoad(): void;

@@ -519,6 +519,18 @@ export const useDICOMStore = defineStore('dicom', {
     volumeStudy: {},
     studyPatient: new Map(),
   }),
+  getters: {
+    /** A DICOM volume's info with its study's and patient's. */
+    volumeRecords: (state) => (volumeKey: string) => {
+      if (!(volumeKey in state.volumeInfo)) return undefined;
+      const studyKey = state.volumeStudy[volumeKey];
+      return {
+        volume: state.volumeInfo[volumeKey],
+        study: state.studyInfo.get(studyKey)!,
+        patient: state.patientInfo.get(state.studyPatient.get(studyKey)!)!,
+      };
+    },
+  },
   actions: {
     /**
      * Plans, allocates and publishes each series of the batch in one

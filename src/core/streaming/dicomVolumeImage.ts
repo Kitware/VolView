@@ -1,3 +1,4 @@
+import { shallowRef } from 'vue';
 import type vtkImageData from '@kitware/vtk.js/Common/DataModel/ImageData';
 import type { JsonCompatible } from '@itk-wasm/image-io';
 import {
@@ -236,6 +237,7 @@ function thumbnailWindow(volume: Volume, slice: number) {
  */
 export default class DicomVolumeImage extends BaseProgressiveImage<DicomVolumeImageEvents> {
   private content?: Content;
+  private readonly instances = shallowRef<readonly Instance[]>([]);
 
   private load?: AbortController;
 
@@ -276,10 +278,7 @@ export default class DicomVolumeImage extends BaseProgressiveImage<DicomVolumeIm
 
   /** The instances the current image is built from, in planned order. */
   getInstances() {
-    if (!this.content) return [];
-    return this.content.kind === 'volume'
-      ? this.content.volume.members
-      : [this.content.instance];
+    return this.instances.value;
   }
 
   /**
@@ -417,6 +416,8 @@ export default class DicomVolumeImage extends BaseProgressiveImage<DicomVolumeIm
     this.stopLoad();
     this.content = content;
     this.missing = 0;
+    this.instances.value =
+      content.kind === 'volume' ? content.volume.members : [content.instance];
     this.forgetSettledThumbnail();
     this.segBuildInfo = undefined;
     this.updateStatus();

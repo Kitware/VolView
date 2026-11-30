@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useDICOMStore } from '@/src/store/datasets-dicom';
+import { useDataBrowserStore } from '@/src/store/data-browser';
 import { Maybe } from '@/src/types';
-import { isDicomImage } from '@/src/utils/dataSelection';
 import { computed, toRef } from 'vue';
 
 interface Props {
@@ -12,39 +12,18 @@ const props = defineProps<Props>();
 const imageId = toRef(props, 'imageId');
 
 const dicomStore = useDICOMStore();
-const dicomInfo = computed(() => {
-  const volumeKey = imageId.value;
-  if (volumeKey && isDicomImage(volumeKey)) {
-    const volumeInfo = dicomStore.volumeInfo[volumeKey];
-    const studyKey = dicomStore.volumeStudy[volumeKey];
-    const studyInfo = dicomStore.studyInfo.get(studyKey)!;
-    const patientKey = dicomStore.studyPatient.get(studyKey)!;
-    const patientInfo = dicomStore.patientInfo.get(patientKey)!;
-
-    const patientID = patientInfo.PatientID;
-    const studyID = studyInfo.StudyID;
-    const studyDescription = studyInfo.StudyDescription;
-    const seriesNumber = volumeInfo.SeriesNumber;
-    const seriesDescription = volumeInfo.SeriesDescription;
-
-    return {
-      patientID,
-      studyID,
-      studyDescription,
-      seriesNumber,
-      seriesDescription,
-    };
-  }
-
-  return null;
-});
+const dataBrowserStore = useDataBrowserStore();
+const dicomInfo = computed(
+  () => imageId.value && dicomStore.volumeRecords(imageId.value)
+);
 </script>
 
 <template>
   <v-menu
     open-on-hover
     location="bottom left"
-    v-if="dicomInfo !== null"
+    v-if="imageId"
+    :disabled="!dicomInfo"
     max-width="300px"
   >
     <template v-slot:activator="{ props }">
@@ -52,36 +31,41 @@ const dicomInfo = computed(() => {
         v-bind="props"
         color="white"
         size="medium"
-        class="pointer-events-all dicom-info-trigger"
-        @click.stop
+        class="pointer-events-all volume-info-trigger"
+        data-testid="view-info-button"
+        @click.stop="dataBrowserStore.infoImageID = imageId"
       >
         mdi-information
       </v-icon>
     </template>
-    <v-list class="dicom-info-menu">
+    <v-list v-if="dicomInfo" class="dicom-info-menu">
       <v-list-item>
         <v-list-item-title class="font-weight-bold">
           PATIENT / CASE
         </v-list-item-title>
         <v-divider />
-        <v-list-item-title> ID: {{ dicomInfo.patientID }} </v-list-item-title>
+        <v-list-item-title>
+          ID: {{ dicomInfo.patient.PatientID }}
+        </v-list-item-title>
       </v-list-item>
       <v-list-item>
         <v-list-item-title class="font-weight-bold"> STUDY </v-list-item-title>
         <v-divider />
-        <v-list-item-title> ID: {{ dicomInfo.studyID }} </v-list-item-title>
         <v-list-item-title>
-          {{ dicomInfo.studyDescription }}
+          ID: {{ dicomInfo.study.StudyID }}
+        </v-list-item-title>
+        <v-list-item-title>
+          {{ dicomInfo.study.StudyDescription }}
         </v-list-item-title>
       </v-list-item>
       <v-list-item>
         <v-list-item-title class="font-weight-bold"> SERIES </v-list-item-title>
         <v-divider />
         <v-list-item-title>
-          Series #: {{ dicomInfo.seriesNumber }}
+          Series #: {{ dicomInfo.volume.SeriesNumber }}
         </v-list-item-title>
         <v-list-item-title>
-          {{ dicomInfo.seriesDescription }}
+          {{ dicomInfo.volume.SeriesDescription }}
         </v-list-item-title>
       </v-list-item>
     </v-list>
@@ -92,9 +76,10 @@ const dicomInfo = computed(() => {
 <style scoped>
 .dicom-info-menu {
   border: 1px solid rgba(var(--v-theme-on-surface), 0.3);
+  user-select: text;
 }
 
-.dicom-info-trigger {
+.volume-info-trigger {
   text-shadow: none;
   letter-spacing: normal;
 }

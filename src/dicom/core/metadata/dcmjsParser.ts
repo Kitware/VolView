@@ -108,8 +108,11 @@ const viewBytes = (value: unknown) => {
 const tagKey = (group: number, element: number) =>
   `${hex4(group)}${hex4(element)}`;
 
+export const dictionaryEntry = (group: number, element: number) =>
+  DicomMetaDictionary.dictionary[tagName(group, element)];
+
 const dictionaryVr = (group: number, element: number) =>
-  DicomMetaDictionary.dictionary[tagName(group, element)]?.vr;
+  dictionaryEntry(group, element)?.vr;
 
 /**
  * Whether the meta loop has passed the group length once a deflated syntax is
@@ -216,7 +219,7 @@ const isKnownUnknown = (
   element: number
 ) => {
   if (vr !== 'UN') return false;
-  const known = dictionaryVr(group, element);
+  const known = dictionaryEntry(group, element)?.vr;
   return known !== undefined && known !== 'UN';
 };
 
@@ -226,7 +229,7 @@ const peekElementHead = (dataSet: DicomReadStream, syntax: string) => {
   dataSet.setEndian(syntax !== EXPLICIT_VR_BIG_ENDIAN);
   const group = dataSet.readUint16();
   const element = dataSet.readUint16();
-  const vr = implicit ? dictionaryVr(group, element) : dataSet.readVR();
+  const vr = implicit ? dictionaryEntry(group, element)?.vr : dataSet.readVR();
   const length32 = implicit || !SHORT_LENGTH_VRS.has(vr ?? '');
   if (length32 && !implicit) dataSet.increment(RESERVED_LENGTH);
   const length = length32 ? dataSet.readUint32() : dataSet.readUint16();
