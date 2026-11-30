@@ -1,6 +1,5 @@
 import { getDatasetTag } from './datasetAccess';
-import { sequenceItems } from './functionalGroups';
-import type { DicomDataset } from './dicomDataset';
+import { sequenceItems, type DicomDataset } from './dicomDataset';
 import { numberOr } from '../utils';
 import { Tags } from './dicomTags';
 
@@ -13,10 +12,10 @@ import { Tags } from './dicomTags';
 const US_UNIT_CENTIMETERS = 3;
 
 // Returns the multiplier that converts a physical-delta value in the given
-// unit to millimetres, or null when the unit is not a spatial spacing.
-export const unitToMm = (code: number): number | null => {
+// unit to millimeters, or undefined when the unit is not a spatial spacing.
+export const unitToMm = (code: number): number | undefined => {
   if (code === US_UNIT_CENTIMETERS) return 10;
-  return null;
+  return undefined;
 };
 
 /** One item's spacing values, each NaN when absent or not a number. */
@@ -45,7 +44,7 @@ export const ultrasoundRegionsOf = (dataset: DicomDataset) =>
 // SequenceOfUltrasoundRegions. Multi-region images (e.g. dual-pane B-mode +
 // Doppler) cannot be fully represented with a single VTK image spacing, so
 // we expose the count to let callers warn about partial support.
-export type UltrasoundRegions = {
+type UltrasoundRegions = {
   region?: UltrasoundRegion;
   regionCount: number;
 };

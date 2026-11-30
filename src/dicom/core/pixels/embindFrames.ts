@@ -1,4 +1,5 @@
 import type { FrameCodec, FrameShape } from './codecFrames';
+import { planesAsInterleaved } from './color';
 
 /** The decoder class every Cornerstone codec build exposes through Embind. */
 export type EmbindDecoder = {
@@ -18,18 +19,6 @@ export type EmbindDecoder = {
   /** The object lives on the WASM heap until this is called. */
   delete(): void;
 };
-
-function interleaved(planes: Uint8Array, components: number, width: number) {
-  const pixels = planes.length / (components * width);
-  const samples = new Uint8Array(planes.length);
-  for (let component = 0; component < components; component += 1)
-    for (let pixel = 0; pixel < pixels; pixel += 1) {
-      const from = (component * pixels + pixel) * width;
-      const to = (pixel * components + component) * width;
-      samples.set(planes.subarray(from, from + width), to);
-    }
-  return samples;
-}
 
 /** One byte samples as 16 bit words, keeping the sign a codestream gives them. */
 const widened = (samples: Uint8Array, signed: boolean) =>
@@ -68,7 +57,7 @@ export const embindFrameCodec =
         : view;
       const planar = components > 1 && decoder.getInterleaveMode?.() === 0;
       const samples = planar
-        ? interleaved(decoded, components, bytesPerSample)
+        ? planesAsInterleaved(decoded, components, bytesPerSample)
         : decoded.slice();
       const widen = bytesPerSample < header.bytesPerSample;
       return {

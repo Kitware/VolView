@@ -1,5 +1,7 @@
 import { readDicomHeader } from '../header/readDicomHeader';
 import { inflateDataSet } from '../metadata/dcmjsParser';
+import { EXPLICIT_VR_LITTLE_ENDIAN } from '../metadata/dicomLayout';
+import { storedPhotometric } from './frameIndex';
 import {
   decodeNativeFrames,
   frameFormats,
@@ -15,15 +17,18 @@ const streamOf = (bytes: Uint8Array) =>
     },
   });
 
-/** The Pixel Data value of an inflated data set, which is Explicit VR Little Endian. */
-async function pixelDataValue(dataSet: Uint8Array) {
+/** The Pixel Data of an inflated data set, which is Explicit VR Little Endian. */
+async function inflatedPixelData(dataSet: Uint8Array) {
   const { pixelData } = await readDicomHeader(streamOf(dataSet));
-  if (!pixelData || pixelData.length === null)
+  if (!pixelData || pixelData.length === undefined)
     throw new Error('The inflated data set holds no native Pixel Data');
-  return dataSet.subarray(
-    pixelData.valueOffset,
-    pixelData.valueOffset + pixelData.length
-  );
+  return {
+    pixelData,
+    value: dataSet.subarray(
+      pixelData.valueOffset,
+      pixelData.valueOffset + pixelData.length
+    ),
+  };
 }
 
 /**
@@ -42,13 +47,23 @@ export const deflatedDecoder: PixelDecoder = {
       {
         firstFrame: 0,
         frames,
-        range: null,
-        decode: async (bytes) =>
-          decodeNativeFrames(
-            await pixelDataValue(inflateDataSet(bytes)),
-            formats,
-            Target
-          ),
+        decode: async (bytes) => {
+          const { pixelData, value } = await inflatedPixelData(
+            inflateDataSet(bytes)
+          );
+          // Whether YBR_FULL_422 holds full samples shows only once inflated.
+          const photometricInterpretation = storedPhotometric({
+            ...instance,
+            transferSyntaxUid: EXPLICIT_VR_LITTLE_ENDIAN,
+            pixelData,
+          });
+          return decodeNativeFrames(
+            value,
+            formats.map((format) => ({ ...format, photometricInterpretation })),
+            Target,
+            frames
+          );
+        },
       },
     ];
   },

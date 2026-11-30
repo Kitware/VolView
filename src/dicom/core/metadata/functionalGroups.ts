@@ -1,24 +1,28 @@
-import { findElement, type DicomDataset } from './dicomDataset';
+import { sequenceItems, type DicomDataset } from './dicomDataset';
 import { getDatasetTag } from './datasetAccess';
+import { Tags } from './dicomTags';
+import { trimDicomPadding } from '../utils';
 import { getNmDetectorTag } from './nmReconstruction';
 
 export const SHARED_GROUPS = '52009229';
 const PER_FRAME_GROUPS = '52009230';
 
-const IMAGE_MACROS = new Map([
-  ['00180050', '00289110'], // Pixel Measures: Slice Thickness
-  ['00180088', '00289110'], // Pixel Measures: Spacing Between Slices
-  ['00280030', '00289110'], // Pixel Measures: Pixel Spacing
-  ['00200032', '00209113'], // Plane Position (Patient)
-  ['00200037', '00209116'], // Plane Orientation (Patient)
-  ['00281052', '00289145'], // Pixel Value Transformation: Intercept
-  ['00281053', '00289145'], // Pixel Value Transformation: Slope
-]);
+const PIXEL_MEASURES = '00289110';
+const PIXEL_VALUE_TRANSFORMATION = '00289145';
+const FRAME_VOI_LUT = '00289132';
 
-export function sequenceItems(dataset: DicomDataset, tag: string) {
-  const values = findElement(dataset, tag)?.values;
-  return values?.kind === 'sequence' ? values.items : [];
-}
+const IMAGE_MACROS = new Map([
+  [Tags.SliceThickness, PIXEL_MEASURES],
+  [Tags.SpacingBetweenSlices, PIXEL_MEASURES],
+  [Tags.PixelSpacing, PIXEL_MEASURES],
+  [Tags.ImagePositionPatient, '00209113'], // Plane Position (Patient)
+  [Tags.ImageOrientationPatient, '00209116'], // Plane Orientation (Patient)
+  [Tags.RescaleIntercept, PIXEL_VALUE_TRANSFORMATION],
+  [Tags.RescaleSlope, PIXEL_VALUE_TRANSFORMATION],
+  [Tags.WindowLevel, FRAME_VOI_LUT],
+  [Tags.WindowWidth, FRAME_VOI_LUT],
+  [Tags.VOILUTFunction, FRAME_VOI_LUT],
+]);
 
 const macroValue = (
   group: DicomDataset | undefined,
@@ -31,7 +35,7 @@ const macroValue = (
  * sequences, including referenced images, never supply the image's own tags.
  */
 export function getFrameTag(
-  dataset: DicomDataset | null | undefined,
+  dataset: DicomDataset | undefined,
   tag: string,
   frameIndex = 0
 ) {
@@ -47,6 +51,13 @@ export function getFrameTag(
     getDatasetTag(dataset, tag)
   );
 }
+
+/** The frame's tag text without DICOM padding; empty when absent. */
+export const getFrameText = (
+  dataset: DicomDataset | undefined,
+  tag: string,
+  frameIndex = 0
+) => trimDicomPadding(getFrameTag(dataset, tag, frameIndex) ?? '');
 
 export const perFrameGroups = (dataset: DicomDataset) =>
   sequenceItems(dataset, PER_FRAME_GROUPS);

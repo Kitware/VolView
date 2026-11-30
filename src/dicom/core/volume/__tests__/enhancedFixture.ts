@@ -17,7 +17,6 @@ export function sequence(tag: string, items: DicomDataset[]) {
 export const groups = (
   items: Array<ReturnType<typeof sequence>>
 ): DicomDataset => ({
-  specificCharacterSet: null,
   elements: items,
 });
 
@@ -54,6 +53,42 @@ export const ctShared = () =>
     sequence('00209116', [tags({ '00200037': '-1\\0\\0\\0\\1\\0' })]),
     sequence('00289145', [tags({ '00281052': '-1024', '00281053': '1' })]),
   ]);
+
+export const CONCATENATION_UID = '1.2.826.0.1.3680043.9.7.900';
+
+/**
+ * Part `number` of one enhanced CT stack split by Concatenation UID: frames at
+ * the given z positions, the first of them frame `offset` of the whole.
+ */
+export const concatenationPart = (
+  zs: number[],
+  { number, offset }: { number: number; offset: number },
+  root: Record<string, string> = {}
+) =>
+  enhanced(
+    ctShared(),
+    zs.map((z) => positioned(`0\\0\\${z}`)),
+    {
+      '00080018': `${CONCATENATION_UID}.${number}`,
+      '00209161': CONCATENATION_UID,
+      '00209162': String(number),
+      '00209228': String(offset),
+      ...root,
+    }
+  );
+
+/** Every part of one concatenation, part i holding the frames at `zs[i]`. */
+export const concatenation = (
+  zs: number[][],
+  root: Record<string, string> = {}
+) =>
+  zs.map((part, index) =>
+    concatenationPart(
+      part,
+      { number: index + 1, offset: zs.slice(0, index).flat().length },
+      root
+    )
+  );
 
 /** Two frames at one position that differ only in Temporal Position Index. */
 export function sharedPlaneTemporal() {

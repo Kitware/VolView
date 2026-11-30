@@ -23,6 +23,7 @@ export const Tags = {
   Columns: '00280011',
   BitsAllocated: '00280100',
   BitsStored: '00280101',
+  HighBit: '00280102',
   PixelRepresentation: '00280103',
   AcquisitionNumber: '00200012',
   TemporalPositionIdentifier: '00200100',
@@ -49,6 +50,8 @@ export const Tags = {
   PhysicalUnitsYDirection: '00186026',
   PhysicalDeltaX: '0018602C',
   PhysicalDeltaY: '0018602E',
+  ConcatenationUID: '00209161',
+  ConcatenationFrameOffsetNumber: '00209228',
 };
 
 // DICOM SOP Class UIDs for Ultrasound Multi-frame Image Storage. The current

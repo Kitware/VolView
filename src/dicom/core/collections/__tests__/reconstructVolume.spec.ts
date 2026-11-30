@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { Tags } from '../../metadata/dicomTags';
+import { sliceNormalOf } from '../instanceFacts';
 import { reconstructVolume } from '../reconstructVolume';
 import { bilateralSagittalSlabs } from './idcSeriesFixtures';
 import { sliceFacts, type SliceOptions } from './sliceFixture';
 
-// An axial slice at z on a half millimetre grid.
+// An axial slice at z on a half millimeter grid.
 const slice = (z: number | null, options: SliceOptions = {}) =>
   sliceFacts({
     z,
@@ -40,32 +41,21 @@ describe('reconstructVolume', () => {
     const result = reconstructVolume(stack([7]));
 
     expect(result.kind).toBe('regular');
-    expect(result.sliceSpacing).toBeNull();
+    expect(result.sliceSpacing).toBeUndefined();
   });
 
   it('accepts a single plane without patient position or orientation', () => {
-    expect(
-      reconstructVolume([
-        {
-          orientation: null,
-          position: null,
-          pixelSpacing: null,
-        },
-      ])
-    ).toEqual({ kind: 'regular', sliceSpacing: null });
+    expect(reconstructVolume([{}])).toEqual({
+      kind: 'regular',
+      sliceSpacing: undefined,
+    });
   });
 
   it('does not treat a positionless multi-frame instance as a single plane', () => {
-    expect(
-      reconstructVolume([
-        {
-          orientation: null,
-          position: null,
-          pixelSpacing: null,
-          numberOfFrames: '3',
-        },
-      ])
-    ).toMatchObject({ kind: 'irregular', reason: 'unreadable-geometry' });
+    expect(reconstructVolume([{ numberOfFrames: '3' }])).toMatchObject({
+      kind: 'irregular',
+      reason: 'unreadable-geometry',
+    });
   });
 
   // IDC series 1.3.6.1.4.1.14519.5.2.1.7009.2403.337074050757748643824459343650
@@ -120,7 +110,7 @@ describe('reconstructVolume', () => {
       kind: 'irregular',
       reason: 'unreadable-geometry',
     });
-    expect(result.sliceSpacing).toBeNull();
+    expect(result.sliceSpacing).toBeUndefined();
   });
 
   it('reports a slice shifted within its own plane as irregular', () => {
@@ -152,6 +142,36 @@ describe('reconstructVolume', () => {
     // The table stepped 3mm a slice, which is the extent ITK's series reader
     // keeps too; the shear is warned about, not folded into the spacing.
     expect(result.sliceSpacing).toBeCloseTo(3, 12);
+  });
+
+  // Cosines printed to three decimals tilt the normal by most of a thousandth
+  // of a radian, so a 300mm stack drifts a quarter millimeter in plane.
+  it('accepts three decimal cosines over a long double oblique stack', () => {
+    const [a, b] = [13.95, 29.7].map((degrees) => (degrees * Math.PI) / 180);
+    const axes = [
+      ...[Math.cos(b), 0, -Math.sin(b)],
+      ...[Math.sin(a) * Math.sin(b), Math.cos(a), Math.sin(a) * Math.cos(b)],
+    ];
+    const normal = sliceNormalOf(axes) as number[];
+    const printed = (values: number[], digits: number) =>
+      values.map((value) => value.toFixed(digits)).join('\\');
+
+    const result = reconstructVolume(
+      Array.from({ length: 200 }, (_, i) =>
+        slice(null, {
+          orientation: printed(axes, 3),
+          tags: {
+            [Tags.ImagePositionPatient]: printed(
+              normal.map((value) => value * i * 1.5),
+              4
+            ),
+          },
+        })
+      )
+    );
+
+    expect(result.kind).toBe('regular');
+    expect(result.sliceSpacing).toBeCloseTo(1.5, 3);
   });
 
   it('reports two in-plane sample spacings as irregular', () => {
@@ -198,6 +218,24 @@ describe('reconstructVolume', () => {
     expect(result.sliceSpacing).toBeCloseTo(1, 12);
   });
 
+  it('reports copies of one plane printed a hair apart as repeated, with no step', () => {
+    const result = reconstructVolume(stack([40, 40.0004, 40.0007, 40.0009]));
+
+    expect(result).toEqual({
+      kind: 'irregular',
+      reason: 'repeated-position',
+      sliceSpacing: undefined,
+    });
+  });
+
+  it('takes no step from positions that jitter about one plane', () => {
+    const result = reconstructVolume(
+      stack([39.997, 39.9985, 39.999, 39.9995, 40, 40.0005, 40.0015, 40.003])
+    );
+
+    expect(result.sliceSpacing).toBeUndefined();
+  });
+
   it('has no step for members that never move', () => {
     const result = reconstructVolume(stack([5, 5, 5]));
 
@@ -205,7 +243,7 @@ describe('reconstructVolume', () => {
       kind: 'irregular',
       reason: 'repeated-position',
     });
-    expect(result.sliceSpacing).toBeNull();
+    expect(result.sliceSpacing).toBeUndefined();
   });
 
   it('projects on the normal it is given rather than on the first member', () => {

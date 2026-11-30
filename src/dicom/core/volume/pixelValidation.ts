@@ -23,21 +23,21 @@ export function assertSamplesRepresentable(
   buffer: ArrayBufferView,
   {
     where,
-    rescales,
+    frames,
   }: {
     where: string;
-    /** Every frame calibration the samples went through; read only for Float32. */
-    rescales: () => readonly Rescale[];
+    /** Each frame's values and the calibration they went through; read only for Float32. */
+    frames: () => ReadonlyArray<{ range: ValueRange; rescale: Rescale }>;
   }
 ) {
   const unheld =
     buffer instanceof Float32Array
-      ? rescales().find((rescale) => !float32Holds(range, rescale))
+      ? frames().find((frame) => !float32Holds(frame.range, frame.rescale))
       : undefined;
   if (unheld) {
     throw new Error(
       `${where} has pixel values the volume it belongs to cannot represent. ` +
-        `Its pixel values run from ${range.min} to ${range.max} with a rescale slope of ${unheld.rescaleSlope}, ` +
+        `Its pixel values run from ${unheld.range.min} to ${unheld.range.max} with a rescale slope of ${unheld.rescale.rescaleSlope}, ` +
         `but the volume's buffer is Float32Array, which would merge or round values of that size. ` +
         UNCONVERTED
     );

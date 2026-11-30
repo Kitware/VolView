@@ -21,7 +21,7 @@ function controlledLanes() {
   const createLane = (): CodecLane => {
     let rejectRun: ((reason: unknown) => void) | undefined;
     return {
-      run: ({ shape }) =>
+      run: () =>
         new Promise((resolve, reject) => {
           active += 1;
           peak = Math.max(peak, active);
@@ -29,7 +29,11 @@ function controlledLanes() {
           runs.forEach((started) => started());
           gate.promise.then(() => {
             active -= 1;
-            resolve({ ...shape, precision: 16, bytes: new Uint8Array(2) });
+            resolve({
+              data: new Uint16Array(1),
+              size: [1, 1, 1],
+              components: 1,
+            });
           });
         }),
       reset: (reason) => {

@@ -21,11 +21,17 @@ const multiframe = (
 const TOP_LEVEL = { rescaleSlope: 2, rescaleIntercept: -1000 };
 const FUNCTIONAL_GROUP = { rescaleSlope: 3, rescaleIntercept: -500 };
 
-// Each class was read by GDCM with both rescales present.
+// Each class was read by GDCM with both rescales present, but the For
+// Processing CT classes, which share the Enhanced CT IODs.
 describe('readModalityRescale', () => {
   it.each([
     ['Enhanced CT', '1.2.840.10008.5.1.4.1.1.2.1'],
+    ['Enhanced CT For Processing', '1.2.840.10008.5.1.4.1.1.2.4'],
     ['Legacy Converted Enhanced CT', '1.2.840.10008.5.1.4.1.1.2.2'],
+    [
+      'Legacy Converted Enhanced CT For Processing',
+      '1.2.840.10008.5.1.4.1.1.2.5',
+    ],
     ['Enhanced MR', '1.2.840.10008.5.1.4.1.1.4.1'],
     ['Legacy Converted Enhanced MR', '1.2.840.10008.5.1.4.1.1.4.4'],
     ['Enhanced PET', '1.2.840.10008.5.1.4.1.1.130'],

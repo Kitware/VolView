@@ -24,6 +24,26 @@ import { rawElement } from '@/tests/specs/syntheticDicom';
 const CURRENT_PATIENT_LOCATION = '00380300';
 const STUDY_COMMENTS = '00324000';
 const JIS = 'ISO 2022 IR 13\\ISO 2022 IR 87';
+const GREEK_EXTENSION = 'ISO 2022 IR 100\\ISO 2022 IR 126';
+
+const ascii = (text: string) => Array.from(text, (char) => char.charCodeAt(0));
+const LATIN9_NAME = 'M\u00fcller^\u20ac';
+const LATIN9_NAME_BYTES = Uint8Array.of(
+  ...ascii('M'),
+  0xfc,
+  ...ascii('ller^'),
+  0xa4
+);
+/** `ESC - b` designates ISO-IR 203 Latin-9 to G1 before each high byte. */
+const LATIN9_EXTENSION_NAME_BYTES = Uint8Array.of(
+  ...ascii('M\x1b-b'),
+  0xfc,
+  ...ascii('ller^\x1b-b'),
+  0xa4
+);
+/** `ESC - F` designates ISO-IR 126 Greek to G1, then the high bytes follow. */
+const greek = (...bytes: number[]) =>
+  Uint8Array.of(...ascii('\x1b-F'), ...bytes);
 
 const encodeUtf8 = (text: string) => new TextEncoder().encode(text);
 
@@ -43,6 +63,12 @@ describe('DICOM text in a declared character set', () => {
     ['ISO 2022 IR 6\\ISO 2022 IR 58', CHINESE_NAME_BYTES, CHINESE_NAME_PADDED],
     ['GB18030', GB18030_NAME_BYTES, GB18030_NAME_PADDED],
     ['ISO_IR 100', LATIN1_NAME_BYTES, LATIN1_NAME_PADDED],
+    ['ISO_IR 203', LATIN9_NAME_BYTES, LATIN9_NAME],
+    [
+      'ISO 2022 IR 6\\ISO 2022 IR 203',
+      LATIN9_EXTENSION_NAME_BYTES,
+      LATIN9_NAME,
+    ],
     [JIS, KATAKANA_NAME_BYTES, KATAKANA_NAME],
     [JIS, MIXED_JIS_NAME_BYTES, MIXED_JIS_NAME],
   ])(
@@ -53,6 +79,24 @@ describe('DICOM text in a declared character set', () => {
       ).toBe(name);
     }
   );
+
+  it('decodes a name whose character set is padded with a null', () => {
+    expect(
+      read({
+        specificCharacterSet: 'GB18030\0',
+        patientNameBytes: GB18030_NAME_BYTES,
+      })(Tags.PatientName)
+    ).toBe(GB18030_NAME_PADDED);
+  });
+
+  it('reads a name whose character set is an unknown term named like an object member', () => {
+    expect(
+      read({
+        specificCharacterSet: 'CONSTRUCTOR',
+        patientNameBytes: Uint8Array.from(ascii('Doe^Jane')),
+      })(Tags.PatientName)
+    ).toBe('Doe^Jane');
+  });
 
   // A backslash inside an LT is a character, not a value delimiter.
   it('renders 0x5c as a yen sign inside an LT when JIS X 0201 is declared', () => {
@@ -100,5 +144,46 @@ describe('DICOM text in a declared character set', () => {
 
     expect(latin1(CURRENT_PATIENT_LOCATION)).toBe('B\u00e4cker\\J\u00f6rg ');
     expect(utf8(CURRENT_PATIENT_LOCATION)).toBe('\u738b\\\u5c0f\u660e');
+  });
+
+  // Value 1 returns at '=' and '^' only in a PN, and at a backslash only where
+  // it separates values.
+  it.each([
+    [
+      'an LO across = and ^',
+      {
+        extraElements: [
+          patientLocation(greek(0xc1, 0xc2, 0x3d, 0xc3, 0x5e, 0xc4, 0xc5)),
+        ],
+      },
+      CURRENT_PATIENT_LOCATION,
+      '\u0391\u0392=\u0393^\u0394\u0395',
+    ],
+    [
+      'an LT across a backslash',
+      {
+        extraElements: [
+          rawElement(0x0032, 0x4000, 'LT', greek(0xc1, 0x5c, 0xc3)),
+        ],
+      },
+      STUDY_COMMENTS,
+      '\u0391\\\u0393',
+    ],
+    [
+      'an LO up to a value delimiter',
+      { extraElements: [patientLocation(greek(0xc1, 0x5c, 0xc3))] },
+      CURRENT_PATIENT_LOCATION,
+      '\u0391\\\u00c3',
+    ],
+    [
+      'a PN up to a component delimiter',
+      { patientNameBytes: greek(0xc1, 0x5e, 0xc3) },
+      Tags.PatientName,
+      '\u0391^\u00c3',
+    ],
+  ])('keeps a G1 extension in %s', (_, options, tag, text) => {
+    expect(
+      read({ specificCharacterSet: GREEK_EXTENSION, ...options })(tag)
+    ).toBe(text);
   });
 });

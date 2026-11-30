@@ -5,15 +5,15 @@ import {
   UNDEFINED_LENGTH,
   type DicomLayout,
 } from '../metadata/dicomLayout';
-import { concatBytes, toAscii } from '../utils';
+import { concatBytes, nextTask, toAscii, trimDicomPadding } from '../utils';
 
 /** Where the Pixel Data element and its value sit in the source. */
 export type PixelDataElement = Readonly<{
   /** Offset of the element's tag. */
   offset: number;
   valueOffset: number;
-  /** Value length in bytes; null for an undefined length, as encapsulated pixels have. */
-  length: number | null;
+  /** Value length in bytes; absent for an undefined length, as encapsulated pixels have. */
+  length?: number;
   /** OW values are 16 bit words, which a big endian file stores swapped. */
   vr: string;
 }>;
@@ -37,7 +37,7 @@ const isTag = (
  * alone, so nothing past that element is read: a structure set carries
  * megabytes of contours.
  */
-export const isDroppedRadiotherapy = (modality: string | null | undefined) =>
+export const isDroppedRadiotherapy = (modality: string | undefined) =>
   (modality?.startsWith('RT') ?? false) && modality !== 'RTIMAGE';
 
 /**
@@ -50,8 +50,8 @@ const isFloatPixelData = (group: number, element: number) =>
 function headerParser() {
   const found = {
     modality: undefined as string | undefined,
-    layout: null as DicomLayout | null,
-    transferSyntaxUid: null as string | null,
+    layout: undefined as DicomLayout | undefined,
+    transferSyntaxUid: undefined as string | undefined,
     atPixelData: false,
   };
   const parse = createDicomParser({
@@ -74,13 +74,26 @@ function headerParser() {
         isTag(MODALITY, el.group, el.element) &&
         el.data instanceof Uint8Array
       )
-        found.modality = toAscii(el.data).trim();
+        found.modality = trimDicomPadding(toAscii(el.data));
     },
   });
   return { parse, found };
 }
 
 type Parse = ReturnType<typeof headerParser>['parse'];
+
+/** The most header bytes one task parses, so a long walk leaves the page turns. */
+const PARSE_PIECE = 64 * 1024;
+
+/** Parses `value` a piece per task; the parser's stop, if it reaches one. */
+async function parseInPieces(parse: Parse, value: Uint8Array) {
+  for (let at = 0; at < value.length; at += PARSE_PIECE) {
+    if (at > 0) await nextTask();
+    const parsed = parse(value.subarray(at, at + PARSE_PIECE));
+    if (parsed.done) return parsed.value;
+  }
+  return undefined;
+}
 
 /**
  * Reads until the parser stops, plus `trailing` bytes past that point. A
@@ -93,7 +106,7 @@ async function readUntilStop(
 ) {
   const received: Uint8Array[] = [];
   let total = 0;
-  let stop: { position: number } | null = null;
+  let stop: { position: number } | undefined;
   const result = () => ({
     received,
     total,
@@ -108,8 +121,7 @@ async function readUntilStop(
       if (done) return result();
       received.push(value);
       total += value.length;
-      const parsed: ReturnType<Parse> | null = stop ? null : parse(value);
-      if (parsed?.done) stop = parsed.value;
+      stop ??= await parseInPieces(parse, value);
     }
   } finally {
     // Not awaited, so the cancel lands before the stream refills its queue.
@@ -117,26 +129,26 @@ async function readUntilStop(
   }
 }
 
-/** Parses the Pixel Data element head; null when it is cut short or unexpected. */
+/** Parses the Pixel Data element head; undefined when it is cut short or unexpected. */
 function pixelDataElement(
   head: Uint8Array,
   offset: number,
   transferSyntaxUid: string
-): PixelDataElement | null {
-  if (head.length < 8) return null;
+): PixelDataElement | undefined {
+  if (head.length < 8) return undefined;
   const view = new DataView(head.buffer, head.byteOffset, head.byteLength);
   const littleEndian = transferSyntaxUid !== EXPLICIT_VR_BIG_ENDIAN;
   const element = (length: number, headLength: number, vr: string) => ({
     offset,
     valueOffset: offset + headLength,
-    length: length === UNDEFINED_LENGTH ? null : length,
+    length: length === UNDEFINED_LENGTH ? undefined : length,
     vr,
   });
   if (transferSyntaxUid === IMPLICIT_VR_LITTLE_ENDIAN)
     return element(view.getUint32(4, littleEndian), 8, 'OW');
   const vr = toAscii(head.subarray(4, 6));
   if (head.length < PIXEL_DATA_HEAD_LENGTH || !LONG_FORM_VRS.has(vr))
-    return null;
+    return undefined;
   return element(view.getUint32(8, littleEndian), PIXEL_DATA_HEAD_LENGTH, vr);
 }
 
@@ -163,6 +175,6 @@ export async function readDicomHeader(stream: ReadableStream<Uint8Array>) {
     pixelData:
       found.atPixelData && end !== undefined && transferSyntaxUid
         ? pixelDataElement(bytes.subarray(end), end, transferSyntaxUid)
-        : null,
+        : undefined,
   };
 }

@@ -1,6 +1,6 @@
-import { readDicomDataset, findElement } from '../dicomDataset';
+import { readDicomDataset, findElement, sequenceItems } from '../dicomDataset';
 import { getDatasetTag } from '../datasetAccess';
-import { getFrameTag, sequenceItems } from '../functionalGroups';
+import { getFrameTag } from '../functionalGroups';
 import { readUltrasoundRegions } from '../ultrasoundRegion';
 import { createDicomParser } from '../../header/dicomParser';
 import { deflateRawSync } from 'node:zlib';
@@ -13,8 +13,10 @@ import {
   pixelDataStart,
   readHeader,
   syntheticSlice,
+  withoutPixelData,
 } from '@/tests/dicomSourceFixtures';
 import {
+  part10File,
   rawElement,
   sequenceItem,
   toImplicitVr,
@@ -94,18 +96,37 @@ describe('file meta information', () => {
     }
   );
 
-  it('still rejects file meta information without a transfer syntax', () => {
-    const file = buildSlice();
-    const input = concatBytes([
-      file.subarray(0, PART_10_HEADER_LENGTH),
-      rawElement(0x0002, 0x0000, 'UL', new Uint8Array(4)),
-      stripFileMeta(file),
-    ]);
+  it.each(['1.2.840.10008.1.2.4.95', '1.2.840.10008.1.2.4.205'])(
+    'inflates the data set of JPIP Referenced Deflate %s',
+    async (syntax) => {
+      const header = withoutPixelData(buildSlice());
+      const input = part10File(
+        '1.2.840.10008.5.1.4.1.1.4',
+        '1.2.826.0.1.3680043.10.999.3',
+        syntax,
+        deflateRawSync(stripFileMeta(header))
+      );
 
-    expect(() => parseDicomElements(input)).toThrow(
-      'the transfer syntax is missing'
-    );
-  });
+      expect(readDicomDataset(input)).toEqual(readDicomDataset(header));
+      const instance = await readHeader(input, 7);
+      expect(instance.dataset).toEqual(readDicomDataset(header));
+      expect(instance.pixelData).toBeUndefined();
+    }
+  );
+
+  it.each([false, true])(
+    'reads file meta information without a transfer syntax in the syntax its data set shows (implicit: %s)',
+    (implicitVr) => {
+      const file = buildSlice({ implicitVr });
+      const input = concatBytes([
+        file.subarray(0, PART_10_HEADER_LENGTH),
+        rawElement(0x0002, 0x0000, 'UL', new Uint8Array(4)),
+        stripFileMeta(file),
+      ]);
+
+      expect(parseDicomElements(input)).toEqual(parseDicomElements(file));
+    }
+  );
 });
 
 describe('lenient headers with standards-defined values', () => {
@@ -187,6 +208,48 @@ describe('lenient headers with standards-defined values', () => {
     expect(() => readDicomDataset(cut)).toThrow(message);
     await expect(readHeader(cut)).rejects.toThrow(message);
   });
+
+  it('names an element whose unknown VR declares more bytes than remain', async () => {
+    const unknown = rawElement(0x0029, 0x1010, 'LO', encode('ABCDEF'));
+    unknown.set(encode('  '), 4);
+    const bytes = buildSlice({ extraElements: [unknown] });
+    // dcmjs reads an unknown VR as UN: two reserved bytes, then 'ABCD' as a 32 bit length.
+    const message = 'Element (0029,1010) needs 1145258561 bytes';
+    expect(() => readDicomDataset(bytes)).toThrow(message);
+    await expect(readHeader(bytes, 7)).rejects.toThrow(message);
+  });
+
+  it.each([
+    { name: 'an item', itemDelimiterLength: 4, sequenceDelimiterLength: 0 },
+    { name: 'a sequence', itemDelimiterLength: 0, sequenceDelimiterLength: 4 },
+  ])(
+    'reads past $name delimiter whose length is not zero',
+    async ({ itemDelimiterLength, sequenceDelimiterLength }) => {
+      const sequence = undefinedLengthSequence(
+        0x0008,
+        0x1140,
+        undefinedLengthItem(rawElement(0x0008, 0x1155, 'UI', encode('1.2.3\0')))
+      );
+      const view = new DataView(sequence.buffer);
+      view.setUint32(sequence.length - 12, itemDelimiterLength, true);
+      view.setUint32(sequence.length - 4, sequenceDelimiterLength, true);
+      const bytes = buildSlice({
+        extraElements: [
+          sequence,
+          rawElement(0x4008, 0x0103, 'LO', encode('AFTER ')),
+        ],
+      });
+      const instance = await readHeader(bytes, 7);
+      expect(getDatasetTag(instance.dataset, '40080103')).toBe('AFTER ');
+      expect(
+        getDatasetTag(
+          sequenceItems(instance.dataset, '00081140')[0],
+          '00081155'
+        )
+      ).toBe('1.2.3');
+      expect(instance.pixelData?.offset).toBe(pixelDataStart(bytes));
+    }
+  );
 
   it('names a sequence item that is missing its delimiter', () => {
     const sequence = undefinedLengthSequence(

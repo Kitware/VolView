@@ -21,7 +21,7 @@ export type ByteSource = {
   rangeSupport?: () => RangeSupport;
 };
 
-export type RangeSupport = 'unknown' | 'honored' | 'ignored';
+type RangeSupport = 'unknown' | 'honored' | 'ignored';
 
 /** Enough that a header rarely needs a second slice. */
 const OPEN_READ_FIRST_SLICE = 64 * 1024;
@@ -69,7 +69,7 @@ function sliceStream(
   const nextKept = async () => {
     for (;;) {
       const { done, value } = await reader.read();
-      if (done) return null;
+      if (done) return undefined;
       const dropped = Math.min(toSkip, value.length);
       toSkip -= dropped;
       if (dropped < value.length)
@@ -78,7 +78,7 @@ function sliceStream(
   };
   return new ReadableStream<Uint8Array>({
     pull: async (controller) => {
-      const kept = remaining > 0 ? await nextKept() : null;
+      const kept = remaining > 0 ? await nextKept() : undefined;
       if (!kept) {
         controller.close();
         reader.cancel().catch(() => {});
@@ -146,7 +146,7 @@ export const fromUrl = (
     options.fetch ?? ((input, init) => globalThis.fetch(input, init));
   let rangeSupport: RangeSupport = 'unknown';
   const open = async (signal: AbortSignal, range?: ByteRange) => {
-    // Chrome can answer a Range from a cache entry an earlier cancelled read
+    // Chrome can answer a Range from a cache entry an earlier canceled read
     // left behind with status 200 and only the range's bytes, which reads
     // exactly like a server that ignored Range.
     const ranged = range
@@ -187,7 +187,7 @@ export const fromUrl = (
           }),
         cancel: async (reason) => {
           controller.abort(reason);
-          const reader = await opened.catch(() => null);
+          const reader = await opened.catch(() => undefined);
           await reader?.cancel(reason);
         },
       });
@@ -213,7 +213,10 @@ export async function readBytes(
       parts.push(value);
     }
     signal.throwIfAborted();
-    return concatBytes(parts);
+    if (parts.length !== 1) return concatBytes(parts);
+    // Viewed rather than copied; plain, since a Buffer chunk's slice() shares memory.
+    const [part] = parts;
+    return new Uint8Array(part.buffer, part.byteOffset, part.byteLength);
   } finally {
     signal.removeEventListener('abort', cancel);
   }

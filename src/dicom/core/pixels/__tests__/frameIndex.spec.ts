@@ -69,9 +69,11 @@ describe('indexFrames', () => {
       );
       expect(index.littleEndian).toBe(littleEndian);
       expect(index.frameLength).toBe(12);
-      expect(index.frames).toHaveLength(4);
-      const read = index.frames.flatMap(({ start, end }) =>
-        wordsIn(bytes.subarray(start, end), littleEndian)
+      expect(index.frames).toBe(4);
+      expect(index.start).toBe(instance.pixelData!.valueOffset);
+      const read = wordsIn(
+        bytes.subarray(index.start, index.start + 4 * 12),
+        littleEndian
       );
       expect(read).toEqual(words);
     }
@@ -107,14 +109,7 @@ describe('indexFrames', () => {
 
       expect(
         indexFrames(withPhotometric(instance, 'YBR_FULL_422'))
-      ).toMatchObject({
-        kind: 'indexed',
-        frameLength,
-        frames: [
-          { start, end: start + frameLength },
-          { start: start + frameLength, end: start + frameLength * 2 },
-        ],
-      });
+      ).toMatchObject({ kind: 'indexed', frameLength, frames: 2, start });
       expect(instance.pixelData!.length).toBe(frameLength * 2);
     }
   );
@@ -168,10 +163,8 @@ describe('indexFrames', () => {
     expect(
       indexFrames({
         source: { read: () => new ReadableStream() },
-        dataset: { elements: [], specificCharacterSet: null },
-        layout: null,
+        dataset: { elements: [] },
         transferSyntaxUid: EXPLICIT_LE,
-        pixelData: null,
       })
     ).toEqual({
       kind: 'unindexed',

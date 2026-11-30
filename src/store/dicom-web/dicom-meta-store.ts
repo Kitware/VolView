@@ -17,7 +17,7 @@ interface InstanceInfo {
 }
 
 // DICOMweb series listings carry no Photometric Interpretation.
-type VolumeInfoForUi = Omit<VolumeInfo, 'layers' | 'PhotometricInterpretation'>;
+type VolumeInfoForUi = Omit<VolumeInfo, 'layers'>;
 
 interface State {
   // volume invalidation information

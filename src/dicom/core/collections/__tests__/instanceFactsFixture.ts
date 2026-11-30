@@ -15,38 +15,30 @@ export const tiltedOrientation = (theta: number) => [
 // The position and its projection are one fact, so a fixture naming only the
 // projection gets the axial position that produces it.
 const positionFor = (overrides: Partial<InstanceFacts>) => {
-  if ('position' in overrides) return overrides.position ?? null;
+  if ('position' in overrides) return overrides.position;
   const projected =
     'projectedPosition' in overrides ? overrides.projectedPosition : 0;
-  return projected === null || projected === undefined
-    ? null
-    : [0, 0, projected];
+  return projected === undefined ? undefined : [0, 0, projected];
 };
 
-const defaults = (sopInstanceUid: string | null): InstanceFacts => ({
+const defaults = (sopInstanceUid: string | undefined): InstanceFacts => ({
   sopInstanceUid,
   seriesInstanceUid: 'series-1',
   seriesNumber: '1',
-  sequenceName: null,
   sliceThickness: '1',
   seriesDate: '20240101',
   rows: '4',
   columns: '4',
   samplesPerPixel: '1',
-  numberOfFrames: null,
   orientation: IDENTITY_ORIENTATION,
   position: [0, 0, 0],
   projectedPosition: 0,
   pixelSpacing: [1, 1],
   instanceNumber: 1,
-  acquisitionNumber: null,
-  temporalPositionIdentifier: null,
-  echoNumbers: null,
-  diffusionBValue: null,
 });
 
 export const makeFacts = (
-  sopInstanceUid: string | null,
+  sopInstanceUid: string | undefined,
   overrides: Partial<InstanceFacts> = {}
 ): InstanceFacts => ({
   ...defaults(sopInstanceUid),

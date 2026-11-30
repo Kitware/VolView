@@ -1,3 +1,4 @@
+import type { PixelDataElement } from '../header/readDicomHeader';
 import { UNDEFINED_LENGTH } from '../metadata/dicomLayout';
 import { concatBytes } from '../utils';
 
@@ -60,10 +61,16 @@ const joinFragments = (fragments: readonly Fragment[]) =>
     : concatBytes(fragments.map(({ bytes }) => bytes));
 
 /**
- * The frames a Basic Offset Table marks, or undefined when its entries do not
- * each start a fragment, in order, from the first.
+ * The frames a Basic Offset Table marks, or undefined when it does not hold
+ * `frameCount` entries that each start a fragment, in order, from the first.
  */
-function framesFromOffsets(fragments: readonly Fragment[], offsets: number[]) {
+function framesFromTable(
+  fragments: readonly Fragment[],
+  table: Uint8Array,
+  frameCount: number
+) {
+  const offsets = readOffsetTable(table);
+  if (offsets.length !== frameCount) return undefined;
   const indexAt = new Map(
     fragments.map((fragment, index) => [fragment.offset, index])
   );
@@ -84,10 +91,9 @@ const endsWithEoi = (bytes: Uint8Array) =>
   bytes[bytes.length - 2] === 0xff &&
   bytes[bytes.length - 1] === 0xd9;
 
-// One zero pad byte may follow the marker, since items have even length.
+// One pad byte may follow the marker, since items have even length.
 const endsJpegImage = ({ bytes }: Fragment) =>
-  endsWithEoi(bytes) ||
-  (bytes[bytes.length - 1] === 0 && endsWithEoi(bytes.subarray(0, -1)));
+  endsWithEoi(bytes) || endsWithEoi(bytes.subarray(0, -1));
 
 const framesAtJpegEnds = (fragments: readonly Fragment[]) =>
   fragments.reduce<Fragment[][]>((grouped, fragment, index) => {
@@ -97,13 +103,22 @@ const framesAtJpegEnds = (fragments: readonly Fragment[]) =>
     return grouped;
   }, []);
 
+/** The source bytes of an encapsulated Pixel Data value. */
+export const encapsulatedRange = ({
+  valueOffset: start,
+  length,
+}: Pick<PixelDataElement, 'valueOffset' | 'length'>) =>
+  // Some writers give the fragment sequence a length instead of a delimiter.
+  length === undefined ? { start } : { start, end: start + length };
+
 /**
  * Cuts an encapsulated Pixel Data value (the bytes after its element head)
  * into `frameCount` frames. One fragment is one frame when the counts match,
- * whatever the Basic Offset Table in the first item says. Otherwise the
- * table decides when it has an entry per frame and each starts a fragment.
- * Otherwise a frame ends at each fragment ending in a JPEG End Of Image
- * marker, so that last rule holds only for JPEG codecs.
+ * and a single frame is every fragment, whatever the Basic Offset Table in
+ * the first item says. Otherwise the table decides when it has an entry per
+ * frame and each starts a fragment. Otherwise a frame ends at each fragment
+ * ending in a JPEG End Of Image marker, so that last rule holds only for
+ * JPEG codecs.
  * A frame of one fragment is a view into `value`; a frame of several is a copy.
  */
 export function splitEncapsulatedFrames(value: Uint8Array, frameCount: number) {
@@ -115,13 +130,13 @@ export function splitEncapsulatedFrames(value: Uint8Array, frameCount: number) {
     offset: position - rest[0].position,
     bytes,
   }));
-  const offsets = readOffsetTable(table.bytes);
   const frames =
     fragments.length === frameCount
       ? fragments.map((fragment) => [fragment])
-      : (offsets.length === frameCount &&
-          framesFromOffsets(fragments, offsets)) ||
-        framesAtJpegEnds(fragments);
+      : frameCount === 1
+        ? [fragments]
+        : (framesFromTable(fragments, table.bytes, frameCount) ??
+          framesAtJpegEnds(fragments));
   if (frames.length !== frameCount)
     throw malformed(
       `found ${frames.length} frames in ${fragments.length} fragments; the header declares ${frameCount}`

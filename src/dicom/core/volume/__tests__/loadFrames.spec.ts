@@ -11,10 +11,22 @@ import {
   type ByteSource,
 } from '../../source/byteSource';
 import { loadVolume, type VolumeUpdate } from '../loadVolume';
+import type { CodecLane } from '../../runtime/codecDecoder';
+import type { CodecWorkerJob } from '../../pixels/codecFrames';
 import { defaultDecoderTable } from '../../pixels/decoderTable';
-import type { DecodeUnit, PixelDecoder } from '../../pixels/pixelDecoder';
+import {
+  createNativeFrameDecoder,
+  decodeNativeFramesJob,
+} from '../../pixels/nativeFrame';
+import {
+  wholeInstanceDecoder,
+  type DecodeUnit,
+  type PixelDecoder,
+} from '../../pixels/pixelDecoder';
 import { allocated } from './volumeFixture';
 import {
+  EXPLICIT_BE,
+  EXPLICIT_LE,
   nativePixelDicom,
   patternWords,
   type NativePixelOptions,
@@ -23,8 +35,22 @@ import {
 const runtimes: DicomRuntime[] = [];
 afterEach(() => runtimes.splice(0).forEach((runtime) => runtime.dispose()));
 
-const nativeOnly = () => {
-  const runtime = createDicomRuntime({});
+/** Codec lanes that record every job and decode native ones in place. */
+const inPlaceLanes = () => {
+  const jobs: CodecWorkerJob[] = [];
+  const createLane = (): CodecLane => ({
+    run: async (job) => {
+      jobs.push(job);
+      if (job.codec !== 'native') throw new Error(`No ${job.codec} codec here`);
+      return decodeNativeFramesJob(job);
+    },
+    reset: () => {},
+  });
+  return { jobs, createLane };
+};
+
+const nativeOnly = (createLane = inPlaceLanes().createLane) => {
+  const runtime = createDicomRuntime({}, createLane);
   runtimes.push(runtime);
   return runtime;
 };
@@ -86,6 +112,30 @@ const multiframe = (options: NativePixelOptions = {}) => {
   };
 };
 
+/** `multiframe()` with 12 bit samples stored in the high bits of each word. */
+const highAlignedMultiframe = () => {
+  const words = patternWords(FRAMES * 6, 12);
+  const { bytes } = multiframe({
+    bitsStored: 12,
+    highBit: 15,
+    words: words.map((word) => word << 4),
+  });
+  return { bytes, words };
+};
+
+/** Loads `bytes` without its last `missing` bytes; failures as [first slice, last slice, message]. */
+const loadCutShort = async (bytes: Uint8Array, missing: number) => {
+  const instance = await readInstance(blobOf(bytes), signal());
+  const cut = { ...instance, source: blobOf(bytes.subarray(0, -missing)) };
+  const { volume, updates } = await load([cut], { readConcurrency: 1 });
+  const failed = updates.flatMap((update) =>
+    'error' in update
+      ? [[update.extent[4], update.extent[5], update.error.message]]
+      : []
+  );
+  return { volume, failed };
+};
+
 /** One failure that spans every frame of `multiframe()`. */
 const failsWhole = (message: RegExp) => [
   {
@@ -113,15 +163,20 @@ const frameUnit = (valueOffset: number, frame: number): DecodeUnit => {
 };
 
 /** A runtime whose table reads transfer syntax `codec` with `decoder`. */
-const runtimeFor = (codec: string, decoder: PixelDecoder) => {
+const runtimeFor = (
+  codec: string,
+  decoder: PixelDecoder,
+  decodeConcurrency?: number
+) => {
   const runtime = createDicomRuntime({
+    decodeConcurrency,
     decoders: (decoders) => {
       const table = defaultDecoderTable(decoders);
       return {
         ...table,
         byTransferSyntax: new Map([
           ...table.byTransferSyntax,
-          [codec, [decoder]],
+          [codec, decoder],
         ]),
       };
     },
@@ -130,13 +185,24 @@ const runtimeFor = (codec: string, decoder: PixelDecoder) => {
   return runtime;
 };
 
+/** A runtime that reads each uncompressed frame of `multiframe()` on its own. */
+const frameByFrame = (decodeConcurrency?: number) =>
+  runtimeFor(
+    EXPLICIT_LE,
+    createNativeFrameDecoder({ unitBytes: 1 }),
+    decodeConcurrency
+  );
+
 describe('loadVolume with native frames', () => {
   it('loads each frame of a multiframe instance from its own ranged read', async () => {
     const { bytes, words } = multiframe();
     const { source, ranges } = recorded(blobOf(bytes));
     const instance = await readInstance(source, signal());
 
-    const { volume, updates } = await load([instance], { readConcurrency: 1 });
+    const { volume, updates } = await load([instance], {
+      readConcurrency: 1,
+      runtime: frameByFrame(),
+    });
 
     const start = instance.pixelData!.valueOffset;
     expect(updates.map((update) => update.slot)).toEqual([2, 0, 4, 1, 3]);
@@ -157,32 +223,99 @@ describe('loadVolume with native frames', () => {
     expect(Array.from(volume.data)).toEqual(words);
   });
 
-  it('loads the frames a file cut short still holds and fails the rest', async () => {
-    const { bytes, words } = multiframe();
-    const instance = await readInstance(blobOf(bytes), signal());
-    const cut = { ...instance, source: blobOf(bytes.subarray(0, -18)) };
-
-    const { volume, updates } = await load([cut], { readConcurrency: 1 });
-
-    const failed = updates.flatMap((update) =>
-      'error' in update ? [[update.slot, update.error.message]] : []
+  it('reads small frames together, at least 64 KiB a read', async () => {
+    const frames = 1030;
+    const words = patternWords(frames * 32, 16);
+    const { source, ranges } = recorded(
+      blobOf(nativePixelDicom({ rows: 4, columns: 8, frames, words }))
     );
+    const instance = await readInstance(source, signal());
+
+    const { volume, updates } = await load([instance], { readConcurrency: 1 });
+
+    const start = instance.pixelData!.valueOffset;
+    expect(ranges).toEqual([
+      undefined,
+      { start, end: start + 65_536 },
+      { start: start + 65_536, end: start + frames * 64 },
+    ]);
+    expect(updates.map(({ extent }) => [extent[4], extent[5]])).toEqual([
+      [0, 1023],
+      [1024, 1029],
+    ]);
+    expect(Array.from(volume.data)).toEqual(words);
+  });
+
+  it.each([
+    ['filling their words', multiframe],
+    ['in the high bits', highAlignedMultiframe],
+  ])(
+    'loads the frames a file cut short still holds and fails the rest, samples %s',
+    async (_samples, file) => {
+      const { bytes, words } = file();
+
+      const { volume, failed } = await loadCutShort(bytes, 18);
+
+      expect(failed).toEqual([
+        [
+          3,
+          4,
+          expect.stringMatching(
+            /frames 4 to 5 could not be decoded: A frame needs 12 bytes of Pixel Data; 6 were read$/
+          ),
+        ],
+      ]);
+      expect(Array.from(volume.loaded)).toEqual([1, 1, 1, 0, 0]);
+      expect(Array.from(volume.data.subarray(0, 18))).toEqual(
+        words.slice(0, 18)
+      );
+    }
+  );
+
+  it('decodes the frames of a High Bit instance together on a codec lane', async () => {
+    const { bytes, words } = highAlignedMultiframe();
+    const instance = await readInstance(blobOf(bytes), signal());
+    const lanes = inPlaceLanes();
+
+    const { volume } = await load([instance], {
+      runtime: nativeOnly(lanes.createLane),
+    });
+
+    expect(
+      lanes.jobs.map(({ codec, frameCount }) => [codec, frameCount])
+    ).toEqual([['native', FRAMES]]);
+    expect(Array.from(volume.data)).toEqual(words);
+  });
+
+  it('loads only the frames whose byte pairs a big endian file cut short holds whole', async () => {
+    // Frames of 3 bytes in 16 bit words, so the third frame ends inside a word.
+    const words = patternWords(FRAMES * 3, 8);
+    const bytes = nativePixelDicom({
+      transferSyntaxUid: EXPLICIT_BE,
+      rows: 1,
+      columns: 3,
+      frames: FRAMES,
+      bitsAllocated: 8,
+      pixelDataVr: 'OW',
+      words,
+    });
+
+    // Leaves 9 of the 16 Pixel Data bytes.
+    const { volume, failed } = await loadCutShort(bytes, 7);
+
     expect(failed).toEqual([
       [
+        2,
         4,
         expect.stringMatching(
-          /frame 4 could not be decoded: A frame needs 12 bytes of Pixel Data; 0 were read$/
-        ),
-      ],
-      [
-        3,
-        expect.stringMatching(
-          /frame 3 could not be decoded: A frame needs 12 bytes of Pixel Data; 6 were read$/
+          /frames 3 to 5 could not be decoded: A frame needs 3 bytes of Pixel Data; 2 were read$/
         ),
       ],
     ]);
-    expect(Array.from(volume.loaded)).toEqual([1, 1, 1, 0, 0]);
-    expect(Array.from(volume.data.subarray(0, 18))).toEqual(words.slice(0, 18));
+    expect(Array.from(volume.loaded)).toEqual([1, 1, 0, 0, 0]);
+    expect(Array.from(volume.data.subarray(0, 6))).toEqual(
+      words.slice(0, 6).map((_, index) => words[index ^ 1])
+    );
   });
 
   it('reads only the frame that failed when the volume loads again', async () => {
@@ -206,7 +339,7 @@ describe('loadVolume with native frames', () => {
     const loadAgain = async () => {
       const updates: VolumeUpdate[] = [];
       for await (const update of loadVolume(volume, {
-        runtime: nativeOnly(),
+        runtime: frameByFrame(),
         signal: signal(),
       }))
         updates.push(update);
@@ -291,7 +424,7 @@ describe('loadVolume with native frames', () => {
         signal()
       );
 
-      const { volume } = await load([instance]);
+      const { volume } = await load([instance], { runtime: frameByFrame() });
 
       const start = instance.pixelData!.valueOffset;
       const frames = (index: number, count = 1) =>
@@ -308,6 +441,158 @@ describe('loadVolume with native frames', () => {
       expect(Array.from(volume.data)).toEqual(words);
     }
   );
+
+  it('lets other tasks run between the frames one read made ready', async () => {
+    const { bytes, words } = multiframe();
+    // Answers every Range with the whole file.
+    const fetchFn: typeof fetch = async () => new Response(bytes.slice());
+    const instance = await readInstance(
+      fromUrl('https://example.test/frames.dcm', { fetch: fetchFn }),
+      signal()
+    );
+    const volume = allocated([instance]);
+    const runtime = frameByFrame(1);
+    // Every decode outlasts its turn.
+    let time = 0;
+    const events: string[] = [];
+
+    for await (const update of loadVolume(volume, {
+      runtime,
+      signal: signal(),
+      now: () => (time += 1000),
+    })) {
+      events.push(`slice ${update.slot}`);
+      // The second update is the first frame of the batch read.
+      if (events.length === 2) setImmediate(() => events.push('other task'));
+    }
+
+    const other = events.indexOf('other task');
+    expect(other).toBeGreaterThan(1);
+    expect(other).toBeLessThan(events.length - 1);
+    expect(Array.from(volume.data)).toEqual(words);
+  });
+
+  it('fails only the frames a failed batch read held, not one still decoding', async () => {
+    const codec = '1.2.3.4';
+    const { bytes, words } = multiframe({ transferSyntaxUid: codec });
+    let rangedReads = 0;
+    // Answers Range with the whole file, then fails the read of the rest.
+    const fetchFn: typeof fetch = async (_url, init) =>
+      new Headers(init?.headers).has('Range') && ++rangedReads === 2
+        ? new Response(null, { status: 503 })
+        : new Response(bytes.slice());
+    const instance = await readInstance(
+      fromUrl('https://example.test/frames.dcm', { fetch: fetchFn }),
+      signal()
+    );
+    const firstUpdate = Promise.withResolvers<void>();
+    const runtime = runtimeFor(codec, {
+      name: 'Per-frame codec',
+      plan: ({ pixelData }) =>
+        Array.from({ length: FRAMES }, (_, frame) => {
+          const unit = frameUnit(pixelData!.valueOffset, frame);
+          return {
+            ...unit,
+            decode: async (frameBytes, decodeSignal) => {
+              await firstUpdate.promise;
+              return unit.decode(frameBytes, decodeSignal);
+            },
+          };
+        }),
+    });
+    const volume = allocated([instance]);
+    const updates: VolumeUpdate[] = [];
+
+    for await (const update of loadVolume(volume, {
+      runtime,
+      signal: signal(),
+    })) {
+      updates.push(update);
+      firstUpdate.resolve();
+    }
+
+    expect(
+      updates.map((update) => [
+        'error' in update ? 'failed' : 'loaded',
+        update.extent[4],
+        update.extent[5],
+      ])
+    ).toEqual([
+      ['failed', 0, 1],
+      ['failed', 3, 4],
+      ['loaded', 2, 2],
+    ]);
+    expect(Array.from(volume.loaded)).toEqual([0, 0, 1, 0, 0]);
+    expect(Array.from(volume.data.subarray(12, 18))).toEqual(
+      words.slice(12, 18)
+    );
+  });
+
+  it('holds a JPEG 2000 codestream deeper than its 8 bits stored, warning of it', async () => {
+    const jpeg2000 = '1.2.840.10008.1.2.4.90';
+    const bytes = nativePixelDicom({
+      rows: 2,
+      columns: 3,
+      transferSyntaxUid: jpeg2000,
+      bitsStored: 8,
+    });
+    const instance = await readInstance(blobOf(bytes), signal());
+    const samples = [0, 128, 256, 384, 512, 644];
+    const runtime = runtimeFor(
+      jpeg2000,
+      wholeInstanceDecoder('Ten bit codestream', () => ({
+        data: Uint16Array.from(samples),
+        size: [3, 2, 1],
+        components: 1,
+      }))
+    );
+
+    const { volume, updates } = await load([instance], { runtime });
+
+    expect(updates).toEqual([
+      { slot: 0, extent: [0, 2, 0, 1, 0, 0], range: [[0, 644]] },
+    ]);
+    expect(Array.from(volume.data)).toEqual(samples);
+    expect(volume.warnings).toEqual([
+      [
+        'JPEG 2000 bit depth',
+        expect.stringMatching(/8 bits stored of 16 allocated/),
+      ],
+    ]);
+  });
+
+  it('holds each frame of a whole-instance decode at its own rescale slope', async () => {
+    const rle = '1.2.840.10008.1.2.5';
+    const slopes = [0.5, 0.0015];
+    const words = [32767, 100, 0, 5, 32767, 200, 0, 7];
+    const bytes = nativePixelDicom({
+      sopClassUid: '1.2.840.10008.5.1.4.1.1.130',
+      modality: 'PT',
+      transferSyntaxUid: rle,
+      rows: 2,
+      columns: 2,
+      frames: 2,
+      pixelRepresentation: 1,
+      words,
+      frameRescales: slopes.map((slope) => [slope, 0]),
+    });
+    const instance = await readInstance(blobOf(bytes), signal());
+    const values = words.map((word, index) => word * slopes[index >> 2]);
+    const runtime = runtimeFor(
+      rle,
+      wholeInstanceDecoder('Rescaling codec', () => ({
+        data: Float32Array.from(values),
+        size: [2, 2, 2],
+        components: 1,
+      }))
+    );
+
+    const { volume, updates } = await load([instance], { runtime });
+
+    expect(updates.filter((update) => 'error' in update)).toEqual([]);
+    expect(volume.data).toBeInstanceOf(Float32Array);
+    expect(Array.from(volume.data)).toEqual(values.map(Math.fround));
+  });
 
   it('fails every slice of an instance it cannot decode, without reading pixels', async () => {
     const { bytes } = multiframe({
@@ -330,7 +615,7 @@ describe('loadVolume with native frames', () => {
 
     expect(updates).toEqual(
       failsWhole(
-        /has no decoder: Native frames declined \(No usable Palette Color Lookup Table Descriptor\)$/
+        /cannot be decoded: Known transfer syntax Explicit VR Little Endian \(1\.2\.840\.10008\.1\.2\.1\): Native frames declined \(No usable Palette Color Lookup Table Descriptor\)$/
       )
     );
   });
@@ -362,5 +647,75 @@ describe('loadVolume with native frames', () => {
       }))
     );
     expect(Array.from(volume.data)).toEqual(words);
+  });
+});
+
+/** Part `instance` of one concatenation: frames at `zs`, from frame `offset`. */
+const concatenationPart = (instance: number, offset: number, zs: number[]) => {
+  const words = patternWords(zs.length * 6, 16, instance);
+  return {
+    words,
+    bytes: nativePixelDicom({
+      rows: 2,
+      columns: 3,
+      frames: zs.length,
+      words,
+      instance,
+      extra: [
+        { tag: 0x00209161, vr: 'UI', value: '1.2.826.0.1.3680043.10.997.900' },
+        { tag: 0x00209162, vr: 'US', value: [instance] },
+        { tag: 0x00209228, vr: 'UL', value: [offset] },
+        {
+          tag: 0x52009230,
+          vr: 'SQ',
+          value: zs.map((z) => [
+            {
+              tag: 0x00209113,
+              vr: 'SQ',
+              value: [[{ tag: 0x00200032, vr: 'DS', value: `0\\0\\${z}` }]],
+            },
+          ]),
+        },
+      ],
+    }),
+  };
+};
+
+describe('loadVolume with concatenated frames', () => {
+  it('fills each slot with the frame its part places there', async () => {
+    const first = concatenationPart(1, 0, [0, 1]);
+    const second = concatenationPart(2, 2, [2, 3, 4]);
+    const members = await Promise.all(
+      [second, first].map(({ bytes }) => readInstance(blobOf(bytes), signal()))
+    );
+
+    const { volume, updates } = await load(members);
+
+    expect(updates.filter((update) => 'error' in update)).toEqual([]);
+    expect(volume.dimensions).toEqual([3, 2, 5]);
+    expect(Array.from(volume.data)).toEqual([...first.words, ...second.words]);
+  });
+
+  it('keeps the frames a part loaded when an earlier part joins it', async () => {
+    const first = concatenationPart(1, 0, [0, 1]);
+    const second = concatenationPart(2, 2, [2, 3, 4]);
+    const reads = [first, second].map(({ bytes }) => recorded(blobOf(bytes)));
+    const [earlier, later] = await Promise.all(
+      reads.map(({ source }) => readInstance(source, signal()))
+    );
+    const { volume: alone } = await load([later]);
+    reads.forEach(({ ranges }) => ranges.splice(0));
+
+    const grown = allocated([later, earlier], alone);
+    const runtime = nativeOnly();
+    const updates: VolumeUpdate[] = [];
+    for await (const update of loadVolume(grown, { runtime, signal: signal() }))
+      updates.push(update);
+
+    expect(updates.map(({ extent }) => [extent[4], extent[5]])).toEqual([
+      [0, 1],
+    ]);
+    expect(reads[1].ranges).toEqual([]);
+    expect(Array.from(grown.data)).toEqual([...first.words, ...second.words]);
   });
 });

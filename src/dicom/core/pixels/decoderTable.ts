@@ -7,14 +7,13 @@ import {
 } from '../metadata/dicomLayout';
 import type { VolumeBufferConstructor } from '../volume/pixelFormat';
 import { deflatedDecoder } from './deflatedDecoder';
-import { nativeFrameDecoder } from './nativeFrame';
 import type { DecodeUnit, PixelDecoder } from './pixelDecoder';
 
-/** Candidates per transfer syntax in preference order; the first that does not decline wins. */
+/** The one decoder of each transfer syntax that has one. */
 export type DecoderTable = Readonly<{
-  byTransferSyntax: ReadonlyMap<string, readonly PixelDecoder[]>;
+  byTransferSyntax: ReadonlyMap<string, PixelDecoder>;
   /** For transfer syntaxes the table does not list. */
-  fallback: readonly PixelDecoder[];
+  fallback?: PixelDecoder;
   /** Names of known transfer syntaxes, so an error can say which one has no decoder. */
   names: ReadonlyMap<string, string>;
 }>;
@@ -22,7 +21,7 @@ export type DecoderTable = Readonly<{
 /** Every instance goes to `decoder`, whatever its transfer syntax. */
 export const singleDecoderTable = (decoder: PixelDecoder): DecoderTable => ({
   byTransferSyntax: new Map(),
-  fallback: [decoder],
+  fallback: decoder,
   names: new Map(),
 });
 
@@ -71,8 +70,15 @@ const SYNTAXES: Array<[string, string, Codec]> = [
   ['1.2.840.10008.1.2.4.112', 'JPEG XL', 'none'],
 ];
 
+export const JPEG_2000_SYNTAXES = new Set(
+  SYNTAXES.filter(
+    ([, , codec]) => codec === 'jpeg2000' || codec === 'htj2k'
+  ).map(([uid]) => uid)
+);
+
 /** The runtime's worker-backed decoders, which a table is built around. */
 export type RuntimeDecoders = Readonly<{
+  native: PixelDecoder;
   htj2k: PixelDecoder;
   jpeg: PixelDecoder;
   jpeg2000: PixelDecoder;
@@ -83,57 +89,50 @@ export type RuntimeDecoders = Readonly<{
 
 /** Each listed syntax has the one decoder that reads it; any other has none. */
 export function defaultDecoderTable(decoders: RuntimeDecoders): DecoderTable {
-  const candidates = {
-    native: [nativeFrameDecoder],
-    deflated: [deflatedDecoder],
-    rle: [decoders.rle],
-    jpeg: [decoders.jpeg],
-    jpegLossless: [decoders.jpegLossless],
-    jpegLs: [decoders.jpegLs],
-    jpeg2000: [decoders.jpeg2000],
-    htj2k: [decoders.htj2k],
-    none: [],
-  };
+  const byCodec = { ...decoders, deflated: deflatedDecoder };
   return {
     byTransferSyntax: new Map(
-      SYNTAXES.map(([uid, , codec]) => [uid, candidates[codec]])
+      SYNTAXES.flatMap(([uid, , codec]) =>
+        codec === 'none' ? [] : [[uid, byCodec[codec]] as const]
+      )
     ),
-    fallback: [],
     names: new Map(SYNTAXES.map(([uid, name]) => [uid, name])),
   };
 }
 
 function noDecoder(
   table: DecoderTable,
-  syntax: string | null | undefined,
-  declines: string[]
+  syntax: string | undefined,
+  decline?: string
 ) {
   const name = syntax ? table.names.get(syntax) : undefined;
   const what = name
     ? `Known transfer syntax ${name} (${syntax})`
     : `Transfer syntax ${syntax ?? 'unknown'}`;
-  const why = declines.length ? `: ${declines.join('; ')}` : '';
-  return new Error(`${what} has no decoder${why}`);
+  return new Error(
+    decline === undefined ? `${what} has no decoder` : `${what}: ${decline}`
+  );
 }
 
 type DecodePlan =
   | Readonly<{ decoder: PixelDecoder; units: DecodeUnit[] }>
   | Readonly<{ error: Error }>;
 
-/** The units the first willing decoder loads `instance` in. Pure: reads only the header. */
+/** The units the decoder of its syntax loads `instance` in. Pure: reads only the header. */
 export function planDecode(
   table: DecoderTable,
   instance: Instance,
   target: VolumeBufferConstructor
 ): DecodePlan {
   const syntax = instance.transferSyntaxUid;
-  const candidates =
-    (syntax && table.byTransferSyntax.get(syntax)) || table.fallback;
-  const declines: string[] = [];
-  for (const decoder of candidates) {
-    const units = decoder.plan(instance, target);
-    if (!('declined' in units)) return { decoder, units };
-    declines.push(`${decoder.name} declined (${units.declined})`);
+  const decoder =
+    (syntax === undefined ? undefined : table.byTransferSyntax.get(syntax)) ??
+    table.fallback;
+  if (decoder === undefined) return { error: noDecoder(table, syntax) };
+  const units = decoder.plan(instance, target);
+  if ('declined' in units) {
+    const decline = `${decoder.name} declined (${units.declined})`;
+    return { error: noDecoder(table, syntax, decline) };
   }
-  return { error: noDecoder(table, syntax, declines) };
+  return { decoder, units };
 }

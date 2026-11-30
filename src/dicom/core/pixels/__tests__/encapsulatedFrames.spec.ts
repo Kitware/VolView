@@ -62,28 +62,43 @@ describe('splitEncapsulatedFrames', () => {
     expect(bytesOf(split)).toEqual([[...first], [...second]]);
   });
 
-  it('ends a frame at an End Of Image followed by one pad byte', () => {
-    const padded = Uint8Array.from([...jpeg(1), 0]);
-    const frames = [
-      [padded.subarray(0, 2), padded.subarray(2)],
-      [jpeg(2, 2).subarray(0, 2), jpeg(2, 2).subarray(2)],
-    ];
+  it.each([0, 0xff])(
+    'ends a frame at an End Of Image followed by the pad byte %i',
+    (pad) => {
+      const padded = Uint8Array.from([...jpeg(1), pad]);
+      const frames = [
+        [padded.subarray(0, 2), padded.subarray(2)],
+        [jpeg(2, 2).subarray(0, 2), jpeg(2, 2).subarray(2)],
+      ];
 
-    const split = splitEncapsulatedFrames(encapsulatedPixelData({ frames }), 2);
+      const split = splitEncapsulatedFrames(
+        encapsulatedPixelData({ frames }),
+        2
+      );
 
-    expect(bytesOf(split)).toEqual([[...padded], [...jpeg(2, 2)]]);
+      expect(bytesOf(split)).toEqual([[...padded], [...jpeg(2, 2)]]);
+    }
+  );
+
+  it('joins every fragment of a single frame, whatever their last bytes', () => {
+    const fragments = [Uint8Array.of(1, 0xff, 0xd9), Uint8Array.of(2, 2)];
+
+    const split = splitEncapsulatedFrames(
+      encapsulatedPixelData({ frames: [fragments] }),
+      1
+    );
+
+    expect(bytesOf(split)).toEqual([[1, 0xff, 0xd9, 2, 2]]);
   });
 
-  it('does not end a frame at an End Of Image followed by a nonzero byte', () => {
-    const trailed = Uint8Array.from([...jpeg(1), 7]);
-    const frames = [
-      [trailed.subarray(0, 2), trailed.subarray(2)],
-      [jpeg(2, 2).subarray(0, 2), jpeg(2, 2).subarray(2)],
-    ];
+  it('ignores a malformed offset table when each fragment is a frame', () => {
+    const value = concat(
+      sequenceItem(Uint8Array.from([0, 0])),
+      sequenceItem(jpeg(1)),
+      DELIMITER
+    );
 
-    expect(() =>
-      splitEncapsulatedFrames(encapsulatedPixelData({ frames }), 2)
-    ).toThrow(/found 1 frames in 4 fragments/);
+    expect(bytesOf(splitEncapsulatedFrames(value, 1))).toEqual([[...jpeg(1)]]);
   });
 
   it('reads a value that ends after its last item without a delimiter', () => {

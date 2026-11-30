@@ -94,13 +94,16 @@ const compareSourceOrder = (a: number[], b: number[]) => {
 // dataset whose leaves now load as SEVERAL volumes (a series since split into
 // acquisitions) has a different grid than its saved state; it is left
 // unmapped so restore reports it instead of binding annotations, layers, and
-// views to the wrong slices.
+// views to the wrong slices, as is a saved volume `enclosed` by a larger one.
 export function buildStateIDToStoreID(
-  loadables: readonly LoadableResult[]
+  loadables: readonly LoadableResult[],
+  enclosed: Record<string, string> = {}
 ): Record<string, string> {
   return Object.fromEntries(
     [...storeIDsByStateID(loadables)]
-      .filter(([, storeIDs]) => storeIDs.size === 1)
+      .filter(
+        ([stateID, storeIDs]) => storeIDs.size === 1 && !(stateID in enclosed)
+      )
       .map(([stateID, storeIDs]) => [stateID, [...storeIDs][0]])
   );
 }
@@ -137,23 +140,67 @@ const storeIDsByStateID = (loadables: readonly LoadableResult[]) =>
     )
   );
 
-// An instance outlives the batch that brought it: a replan can move a member
-// into another collection, whose provenance must still name where its bytes
-// came from.
+// An instance outlives the batch that brought it: a grown collection's
+// provenance must still name where its earlier members' bytes came from.
 const instanceToDataSource = new WeakMap<Instance, DicomInstanceSource>();
 
-const sourcesOf = (instances: Instance[]) =>
+const sourcesOf = (instances: readonly Instance[]) =>
   instances
     .map((instance) => instanceToDataSource.get(instance))
     .filter((src): src is DicomInstanceSource => src !== undefined);
 
-/** What the import needs of its caller: how to remove a dissolved dataset. */
-type ImportInstancesHooks = Required<
-  Pick<ImportInstancesDeps, 'removeDissolved'>
+/** What the import needs of its caller: the volumes a restored session saved. */
+type ImportInstancesHooks = Required<Pick<ImportInstancesDeps, 'savedVolumes'>>;
+
+/** Where the import saves provenance. */
+type DatasetRegistry = Pick<
+  ReturnType<typeof useDatasetStore>,
+  'addDataSources'
 >;
 
 const loadableOf = (id: string, sources: DicomInstanceSource[]) =>
   asLoadableResult(id, { type: 'collection', sources }, 'image');
+
+const savedVolumeIDOf = (source: DicomInstanceSource) => {
+  const [leaf] = findStateFileLeaves(source);
+  return leaf?.savedVolume ? leaf.stateID : undefined;
+};
+
+const savedVolumesOf = (sources: DicomInstanceSource[]) =>
+  [
+    ...groupBy(
+      sources.filter((source) => savedVolumeIDOf(source) !== undefined),
+      savedVolumeIDOf
+    ).values(),
+  ].map((members) => members.map((source) => source.instance));
+
+/**
+ * Saved volumes that loaded inside a larger volume, with that volume. A later
+ * import never splits a loaded volume, and saved state placed on a grid that
+ * starts elsewhere lands on other slices.
+ */
+const enclosedSavedVolumes = (
+  volumes: Record<string, readonly Instance[]>,
+  supplied: Record<string, readonly Instance[]>
+) => {
+  const landed = Object.entries(supplied).flatMap(([id, instances]) =>
+    sourcesOf(instances).flatMap((source) => {
+      const stateID = savedVolumeIDOf(source);
+      return stateID === undefined ? [] : [{ stateID, id }];
+    })
+  );
+  return Object.fromEntries(
+    [...groupBy(landed, ({ stateID }) => stateID)].flatMap(
+      ([stateID, members]) => {
+        const ids = new Set(members.map(({ id }) => id));
+        const [id] = ids;
+        return ids.size === 1 && members.length < volumes[id].length
+          ? [[stateID, id] as const]
+          : [];
+      }
+    )
+  );
+};
 
 /**
  * Commits the instances series by series. The series that committed are
@@ -162,52 +209,42 @@ const loadableOf = (id: string, sources: DicomInstanceSource[]) =>
 export function importDicomInstanceSources(
   sources: DicomInstanceSource[],
   importInstances = (instances: Instance[], hooks: ImportInstancesHooks) =>
-    useDICOMStore().importInstances(instances, hooks)
+    useDICOMStore().importInstances(instances, hooks),
+  datasets: DatasetRegistry = useDatasetStore()
 ) {
-  if (sources.length === 0) return { loadables: [], failures: [] };
+  if (sources.length === 0)
+    return { loadables: [], failures: [], enclosed: {} };
 
   sources.forEach((src) => instanceToDataSource.set(src.instance, src));
 
-  const supplied = new Set<DataSource>(sources);
-  const datasetStore = useDatasetStore();
-  // The dataset store's removal clears every store that names a dissolved
-  // dataset, in the order eviction needs.
-  const { volumes, failures } = importInstances(
+  const { volumes, supplied, failures } = importInstances(
     sources.map((src) => src.instance),
-    { removeDissolved: (id: string) => datasetStore.remove(id) }
+    { savedVolumes: savedVolumesOf(sources) }
   );
-  const entries = Object.entries(volumes);
-  // Every member reports back, so a collection that gained a member from a
-  // dissolved one saves its provenance too. The result names only this
-  // import's own sources, and no volume it brought none for.
-  datasetStore.addDataSources(
-    entries.map(([id, instances]) => loadableOf(id, sourcesOf(instances)))
+  // Every member reports back, so a grown collection saves its provenance
+  // naming the copies its image reads. The result names only this import's
+  // own sources, and no volume it brought none for.
+  datasets.addDataSources(
+    Object.entries(volumes).map(([id, instances]) =>
+      loadableOf(id, sourcesOf(instances))
+    )
   );
   return {
-    loadables: entries
-      .map(
-        ([id, instances]) =>
-          [
-            id,
-            sourcesOf(instances).filter((source) => supplied.has(source)),
-          ] as const
-      )
-      .filter(([, own]) => own.length > 0)
-      .sort(([a], [b]) => (a < b ? -1 : Number(a > b)))
-      .map(([id, own]) => loadableOf(id, own)),
+    loadables: Object.entries(supplied)
+      .filter(([, instances]) => instances.length > 0)
+      .map(([id, instances]) => loadableOf(id, sourcesOf(instances))),
     failures: failures.map(({ error, instances }) => ({
       error,
       sources: sourcesOf(instances),
     })),
+    enclosed: enclosedSavedVolumes(volumes, supplied),
   };
 }
 
 /** Only the sources of a series that failed are blamed for its failure. */
-function importDicomResults(
-  sources: DicomInstanceSource[]
-): ImportDataSourcesResult[] {
-  const { loadables, failures } = importDicomInstanceSources(sources);
-  return [
+function importDicomResults(sources: DicomInstanceSource[]) {
+  const { loadables, failures, enclosed } = importDicomInstanceSources(sources);
+  const results: ImportDataSourcesResult[] = [
     ...loadables,
     ...failures.map(({ error, sources: failed }) =>
       asErrorResult(
@@ -218,6 +255,7 @@ function importDicomResults(
       )
     ),
   ];
+  return { results, enclosed };
 }
 
 type ImportPolicy = 'application' | 'volume-data';
@@ -305,9 +343,15 @@ async function completeStateFileSetups(
   stateFileSetups: StateFileSetupResult[],
   restore: RestoreProcessors,
   loadableResults: LoadableResult[],
-  failedLeaves: RestoreOptions['failedLeaves']
+  {
+    failedLeaves,
+    enclosedDatasets,
+  }: Pick<RestoreOptions, 'failedLeaves' | 'enclosedDatasets'>
 ) {
-  const stateIDToStoreID = buildStateIDToStoreID(loadableResults);
+  const stateIDToStoreID = buildStateIDToStoreID(
+    loadableResults,
+    enclosedDatasets
+  );
   const splitDatasets = findSplitStateDatasets(loadableResults);
   // Leaf stateIDs covered by a consolidated notice that actually ran: only
   // their errors may be suppressed by the import pipeline.
@@ -323,6 +367,7 @@ async function completeStateFileSetups(
           failedLeaves,
           migration: setup.migration,
           splitDatasets,
+          enclosedDatasets,
         }
       );
       setup.dataSources.forEach((src) => {
@@ -410,7 +455,8 @@ async function importDataSourcesWithPolicy(
     .sort((a, b) => compareSourceOrder(a.order, b.order))
     .map(({ source }) => source);
 
-  const dicomResults = importDicomResults(dicomInstanceSources);
+  const { results: dicomResults, enclosed } =
+    importDicomResults(dicomInstanceSources);
   results.push(...dicomResults);
 
   const loadableResults = results.filter(
@@ -441,7 +487,7 @@ async function importDataSourcesWithPolicy(
     stateFileSetups,
     restore,
     loadableResults,
-    failedLeaves
+    { failedLeaves, enclosedDatasets: enclosed }
   );
 
   results.push(...applyConfigsPostState(configResults));

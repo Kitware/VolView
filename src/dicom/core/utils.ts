@@ -1,8 +1,16 @@
 export type Awaitable<T> = T | Promise<T>;
 
+const isPadding = (char: string) => char === '\0' || char.trim() === '';
+
 /** Boundary padding accepted by numeric readers, without changing the stored text. */
-export const trimDicomPadding = (value: string) =>
-  value.replace(/^[\s\0]+|[\s\0]+$/g, '');
+export const trimDicomPadding = (value: string) => {
+  // Index scans stay linear, where an end-anchored regex retries every space.
+  let start = 0;
+  let end = value.length;
+  while (start < end && isPadding(value[start])) start += 1;
+  while (end > start && isPadding(value[end - 1])) end -= 1;
+  return value.slice(start, end);
+};
 
 export function concatBytes(
   parts: readonly Uint8Array[],
@@ -18,10 +26,23 @@ export function concatBytes(
   return out;
 }
 
-export const toAscii = (bytes: Uint8Array, { ignoreNulls = false } = {}) =>
-  Array.from(ignoreNulls ? bytes.filter((byte) => byte !== 0) : bytes, (byte) =>
-    String.fromCharCode(byte)
-  ).join('');
+/** Bound on one `String.fromCharCode` spread, which is an argument list. */
+const SPREAD_LIMIT = 4096;
+
+/** One code unit per byte, bytes above 0x7f included. */
+/** The bytes alone in their buffer, copied only when they share one. */
+export const ownedBytes = (bytes: Uint8Array) =>
+  bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+    ? bytes
+    : bytes.slice();
+
+export const toAscii = (bytes: Uint8Array, { ignoreNulls = false } = {}) => {
+  const kept = ignoreNulls ? bytes.filter((byte) => byte !== 0) : bytes;
+  let text = '';
+  for (let i = 0; i < kept.length; i += SPREAD_LIMIT)
+    text += String.fromCharCode(...kept.subarray(i, i + SPREAD_LIMIT));
+  return text;
+};
 
 /** Starts a generator and returns a function that feeds it one value per step. */
 export function asCoroutine<T, R, N>(gen: Generator<T, R, N>) {
@@ -55,6 +76,17 @@ export function linkedController(...signals: AbortSignal[]) {
   controller.signal.addEventListener('abort', release, { once: true });
   return { controller, release };
 }
+
+// A message task, unlike a nested timer, is not clamped to 4 ms.
+export const nextTask = () =>
+  new Promise<void>((resolve) => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => {
+      port1.close();
+      resolve();
+    };
+    port2.postMessage(undefined);
+  });
 
 export const abortError = (message: string) =>
   new DOMException(message, 'AbortError');

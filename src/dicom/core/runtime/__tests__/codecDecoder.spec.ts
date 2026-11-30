@@ -1,7 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { createCodecDecoders, type CodecLane } from '../codecDecoder';
+import * as Comlink from 'comlink';
+import {
+  createCodecDecoders,
+  createCodecLane,
+  type CodecLane,
+} from '../codecDecoder';
+import {
+  finishCodecFrames,
+  type CodecJob,
+  type DecodedFrames,
+} from '../../pixels/codecFrames';
 import type { Instance } from '../../instance/readInstance';
 import { pixelInstance, withNumber } from '../../pixels/__tests__/pixelFixture';
+import { decodeNativeFramesJob } from '../../pixels/nativeFrame';
 import type { PixelDecoder } from '../../pixels/pixelDecoder';
 import type { VolumeBufferConstructor } from '../../volume/pixelFormat';
 import type { NativePixelOptions } from '@/tests/nativePixelDicom';
@@ -13,18 +24,26 @@ const RGB = Uint8Array.from([
   10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120,
 ]);
 
+/** A lane that finishes the frames its codec decodes, as the codec worker does. */
+const finishingLane =
+  (decode: (job: CodecJob) => DecodedFrames) => (): CodecLane => ({
+    run: async (job) =>
+      job.codec === 'native'
+        ? decodeNativeFramesJob(job)
+        : finishCodecFrames(job.codec, job, decode(job)),
+    reset: () => {},
+  });
+
 /** A lane whose codec decodes every job to these two by two color samples. */
-const colorLane = (samples: Uint8Array) => (): CodecLane => ({
-  run: async () => ({
+const colorLane = (samples: Uint8Array) =>
+  finishingLane(() => ({
     bytes: samples.slice(),
     columns: 2,
     rows: 2,
     components: 3,
     bytesPerSample: 1,
     precision: 8,
-  }),
-  reset: () => {},
-});
+  }));
 const rgbLane = colorLane(RGB);
 
 // Gray, red, green and blue in full range YCbCr, and the RGB they convert to.
@@ -49,7 +68,7 @@ async function encapsulatedInstance(options: NativePixelOptions) {
   const { instance } = await pixelInstance(options);
   return {
     ...instance,
-    pixelData: { ...instance.pixelData!, length: null },
+    pixelData: { ...instance.pixelData!, length: undefined },
   };
 }
 
@@ -122,18 +141,15 @@ describe('codec decoders', () => {
   );
 
   it('rescales each frame by its own Pixel Value Transformation', async () => {
-    const lane: CodecLane = {
-      run: async () => ({
-        bytes: new Uint8Array(Uint16Array.from([1, 2, 3, 4]).buffer),
-        columns: 2,
-        rows: 1,
-        components: 1,
-        bytesPerSample: 2,
-        precision: 16,
-      }),
-      reset: () => {},
-    };
-    const decoder = createCodecDecoders(1, () => lane).decoders.htj2k;
+    const lane = finishingLane(() => ({
+      bytes: new Uint8Array(Uint16Array.from([1, 2, 3, 4]).buffer),
+      columns: 2,
+      rows: 1,
+      components: 1,
+      bytesPerSample: 2,
+      precision: 16,
+    }));
+    const decoder = createCodecDecoders(1, lane).decoders.htj2k;
     const instance = await htj2kInstance({
       sopClassUid: '1.2.840.10008.5.1.4.1.1.2.1',
       rows: 1,
@@ -163,18 +179,15 @@ describe('codec decoders', () => {
     'decodes JPEG samples held in %i bits allocated as whole 16 bit words',
     async (bitsAllocated) => {
       const shapes: unknown[] = [];
-      const lane: CodecLane = {
-        run: async ({ shape }) => {
-          shapes.push(shape);
-          return {
-            ...shape,
-            precision: 12,
-            bytes: new Uint8Array(Uint16Array.from([0x0abc, 0xffff]).buffer),
-          };
-        },
-        reset: () => {},
-      };
-      const { jpeg } = createCodecDecoders(1, () => lane).decoders;
+      const lane = finishingLane(({ shape }) => {
+        shapes.push(shape);
+        return {
+          ...shape,
+          precision: 12,
+          bytes: new Uint8Array(Uint16Array.from([0x0abc, 0xffff]).buffer),
+        };
+      });
+      const { jpeg } = createCodecDecoders(1, lane).decoders;
       const instance = await encapsulatedInstance({
         rows: 1,
         columns: 2,
@@ -204,7 +217,10 @@ describe('codec decoders', () => {
 
     const units = rle.plan(
       delimited
-        ? { ...instance, pixelData: { ...instance.pixelData!, length: null } }
+        ? {
+            ...instance,
+            pixelData: { ...instance.pixelData!, length: undefined },
+          }
         : instance,
       Uint16Array
     );
@@ -216,13 +232,25 @@ describe('codec decoders', () => {
 
   it('hands the worker what the header says and a codestream may not', async () => {
     const jobs: unknown[] = [];
+    const finished = {
+      data: new Uint16Array(12),
+      size: [3, 2, 2] as const,
+      components: 1,
+    };
     const lane: CodecLane = {
       run: async (job) => {
         jobs.push({ ...job, value: job.value.length });
-        return { ...job.shape, precision: 16, bytes: new Uint8Array(24) };
+        return finished;
       },
       reset: () => {},
     };
+    const frameFormat = expect.objectContaining({
+      rows: 2,
+      columns: 3,
+      samplesPerPixel: 1,
+      planar: false,
+      bitsAllocated: 16,
+    });
     const { rle } = createCodecDecoders(1, () => lane).decoders;
     const instance = await encapsulatedInstance({
       rows: 2,
@@ -240,22 +268,22 @@ describe('codec decoders', () => {
         frameCount: 2,
         shape: { columns: 3, rows: 2, components: 1, bytesPerSample: 2 },
         photometricInterpretation: 'MONOCHROME2',
+        formats: [frameFormat],
+        keepsPrecision: false,
+        target: 'Uint16Array',
       },
     ]);
-    expect(pixels).toMatchObject({ size: [3, 2, 2], components: 1 });
+    expect(pixels).toBe(finished);
   });
 
   it('rejects frames a codec decodes to another shape than the header declares', async () => {
-    const lane: CodecLane = {
-      run: async (job) => ({
-        ...job.shape,
-        rows: 4,
-        precision: 16,
-        bytes: new Uint8Array(48),
-      }),
-      reset: () => {},
-    };
-    const { rle } = createCodecDecoders(1, () => lane).decoders;
+    const lane = finishingLane((job) => ({
+      ...job.shape,
+      rows: 4,
+      precision: 16,
+      bytes: new Uint8Array(48),
+    }));
+    const { rle } = createCodecDecoders(1, lane).decoders;
 
     await expect(
       decodeWhole(
@@ -264,7 +292,7 @@ describe('codec decoders', () => {
         Uint16Array
       )
     ).rejects.toThrow(
-      'RLE frames decode to 3x4, 1 samples of 16 bits; the header declares 3x2, 1 samples of 16 bits'
+      'rle frames decode to 3x4, 1 samples of 16 bits; the header declares 3x2, 1 samples of 16 bits'
     );
   });
 
@@ -274,15 +302,12 @@ describe('codec decoders', () => {
   ] as const)(
     '%s %s the bits a codestream holds beyond Bits Stored',
     async (codec, _rule, samples) => {
-      const lane: CodecLane = {
-        run: async (job) => ({
-          ...job.shape,
-          precision: 10,
-          bytes: new Uint8Array(Uint16Array.from([644, 3]).buffer),
-        }),
-        reset: () => {},
-      };
-      const decoder = createCodecDecoders(1, () => lane).decoders[codec];
+      const lane = finishingLane((job) => ({
+        ...job.shape,
+        precision: 10,
+        bytes: new Uint8Array(Uint16Array.from([644, 3]).buffer),
+      }));
+      const decoder = createCodecDecoders(1, lane).decoders[codec];
 
       const pixels = await decodeWhole(
         decoder,
@@ -293,4 +318,43 @@ describe('codec decoders', () => {
       expect(Array.from(pixels.data)).toEqual(samples);
     }
   );
+
+  it('decodes on a fresh worker after a codec throws', async () => {
+    const workers: Array<{ terminated: boolean }> = [];
+    const codec = {
+      decode: (job: CodecJob) => {
+        if (workers.length === 1) throw new Error('corrupt codestream');
+        return finishCodecFrames('RLE', job, {
+          ...job.shape,
+          precision: 16,
+          bytes: Uint8Array.of(7, 0),
+        });
+      },
+    };
+    const createWorker = () => {
+      const { port1, port2 } = new MessageChannel();
+      Comlink.expose(codec, port2);
+      const worker = { terminated: false };
+      workers.push(worker);
+      return Object.assign(port1, {
+        terminate: () => {
+          worker.terminated = true;
+          port2.close();
+        },
+      }) as unknown as Worker;
+    };
+    const { decoders, dispose } = createCodecDecoders(1, () =>
+      createCodecLane(createWorker)
+    );
+    const instance = await encapsulatedInstance({ rows: 1, columns: 1 });
+
+    await expect(
+      decodeWhole(decoders.rle, instance, Uint16Array)
+    ).rejects.toThrow('corrupt codestream');
+    const pixels = await decodeWhole(decoders.rle, instance, Uint16Array);
+    dispose(new Error('done'));
+
+    expect(Array.from(pixels.data)).toEqual([7]);
+    expect(workers).toEqual([{ terminated: true }, { terminated: true }]);
+  });
 });

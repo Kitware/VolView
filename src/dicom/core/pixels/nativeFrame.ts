@@ -5,13 +5,22 @@ import { getDatasetTag } from '../metadata/datasetAccess';
 import { Tags } from '../metadata/dicomTags';
 import { readModalityLut, type ModalityLut } from '../metadata/modalityLut';
 import { readModalityRescale } from '../metadata/modalityRescale';
-import { numberOr } from '../utils';
-import type { VolumeBufferConstructor } from '../volume/pixelFormat';
+import { perFrameGroups } from '../metadata/functionalGroups';
+import { numberOr, type Awaitable } from '../utils';
+import {
+  volumeBufferName,
+  volumeBufferType,
+  type VolumeBuffer,
+  type VolumeBufferConstructor,
+  type VolumeBufferName,
+} from '../volume/pixelFormat';
 import { planesAsInterleaved, ybr422AsYbrFull, ybrFullAsRgb } from './color';
 import {
   frameByteLength,
   indexFrames,
+  nativeFramesOverrun,
   ONE_SAMPLE_PHOTOMETRICS,
+  positiveInteger,
   shapeOf,
   storedPhotometric,
 } from './frameIndex';
@@ -32,6 +41,8 @@ export type NativePixelFormat = Readonly<{
   planar: boolean;
   bitsAllocated: number;
   bitsStored: number;
+  /** As the header gives it; `storedShift` judges whether the words agree. */
+  highBit: number;
   signed: boolean;
   littleEndian: boolean;
   /** Samples of under 16 bits held in 16 bit words, which a big endian file swaps. */
@@ -69,6 +80,7 @@ function readNativePixelFormat(
     planar: number(dataset, Tags.PlanarConfiguration) === 1,
     bitsAllocated,
     bitsStored: number(dataset, Tags.BitsStored),
+    highBit: number(dataset, Tags.HighBit),
     signed: number(dataset, Tags.PixelRepresentation) === 1,
     littleEndian,
     swappedPairs:
@@ -88,7 +100,7 @@ const declinePhotometric = (format: NativePixelFormat) => {
     return `${photometricInterpretation || 'Unknown'} photometric interpretation with ${samplesPerPixel} samples per pixel`;
   return photometricInterpretation.startsWith('YBR') && bitsAllocated !== 8
     ? `${photometricInterpretation} samples of ${bitsAllocated} bits`
-    : null;
+    : undefined;
 };
 
 const declineBits = ({ bitsAllocated, bitsStored }: NativePixelFormat) => {
@@ -98,8 +110,27 @@ const declineBits = ({ bitsAllocated, bitsStored }: NativePixelFormat) => {
     Number.isInteger(bitsStored) &&
     bitsStored >= 1 &&
     bitsStored <= bitsAllocated;
-  return valid ? null : `Bits Stored ${bitsStored}`;
+  return valid ? undefined : `Bits Stored ${bitsStored}`;
 };
+
+/**
+ * Why no decoder could load this header, or undefined. Every decoder judges
+ * the header's bit depths; photometric support differs per decoder, so it is
+ * left to the plan.
+ */
+export function headerRefusal(instance: Instance) {
+  const { rows, columns, samplesPerPixel, frames } = shapeOf(instance);
+  if (![rows, columns, samplesPerPixel].every(positiveInteger))
+    return 'its Rows, Columns or Samples per Pixel is not a positive integer';
+  // A single frame that runs short still holds its slice's place in a stack.
+  const overrun = frames > 1 ? nativeFramesOverrun(instance) : undefined;
+  if (overrun !== undefined)
+    return `it declares more frames than its Pixel Data holds: ${overrun}`;
+  const bits = declineBits(readNativePixelFormat(instance, true));
+  return bits === undefined
+    ? undefined
+    : `its pixels cannot be decoded (${bits})`;
+}
 
 const declineFormat = (format: NativePixelFormat) =>
   declinePhotometric(format) ?? declineBits(format);
@@ -127,16 +158,33 @@ export function nativeCapability(
     : { kind: 'native', format: { ...format, palette } };
 }
 
-/** `format` for each frame, with the modality rescale that frame declares. */
+/**
+ * `format` with the modality rescale each of `frames` frames from `first`
+ * declares. Frames past the per-frame groups share one rescale, so the list
+ * ends there and its last format stands for every later frame.
+ */
 export const frameFormats = (
   format: NativePixelFormat,
   dataset: DicomDataset,
-  frames: number
+  frames: number,
+  first = 0
 ) =>
-  Array.from({ length: frames }, (_, frame) => ({
-    ...format,
-    ...readModalityRescale(dataset, frame),
-  }));
+  Array.from(
+    {
+      length: Math.max(
+        1,
+        Math.min(frames, perFrameGroups(dataset).length + 1 - first)
+      ),
+    },
+    (_, frame) => ({
+      ...format,
+      ...readModalityRescale(dataset, first + frame),
+    })
+  );
+
+/** The format of frame `frame` in formats `frameFormats` gives. */
+const formatOf = (formats: readonly NativePixelFormat[], frame: number) =>
+  formats[Math.min(frame, formats.length - 1)];
 
 const PLATFORM_LITTLE_ENDIAN =
   new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
@@ -162,6 +210,52 @@ function storedWords(
         : view.getUint32(index * 4, littleEndian);
   return words;
 }
+
+const allWords = (bytes: Uint8Array, format: NativePixelFormat) =>
+  storedWords(
+    bytes,
+    format,
+    Math.floor(bytes.length / (format.bitsAllocated / 8))
+  );
+
+/** The bits a High Bit above Bits Stored - 1 places samples above the low bits. */
+function claimedShift({
+  highBit,
+  bitsStored,
+  bitsAllocated,
+}: NativePixelFormat) {
+  const shift = highBit + 1 - bitsStored;
+  // Also 0 for a missing High Bit, which reads as NaN.
+  return shift > 0 && highBit < bitsAllocated ? shift : 0;
+}
+
+/**
+ * The bits to move each word down so its sample sits in the low bits. A High
+ * Bit above Bits Stored - 1 is believed only where no word sets a bit below
+ * the samples: a tag that is simply wrong leaves them in the low bits.
+ */
+function storedShift(bytes: Uint8Array, format: NativePixelFormat) {
+  const shift = claimedShift(format);
+  if (shift === 0) return 0;
+  const below = 2 ** shift - 1;
+  for (const word of allWords(bytes, format))
+    if ((word & below) !== 0) return 0;
+  return shift;
+}
+
+/** Each whole word moved down `shift` bits, as `lowAligned` reads them. */
+const shiftedDown = (
+  bytes: Uint8Array,
+  format: NativePixelFormat,
+  shift: number
+) =>
+  new Uint8Array(allWords(bytes, format).map((word) => word >>> shift).buffer);
+
+const lowAligned = (format: NativePixelFormat) => ({
+  ...format,
+  highBit: format.bitsStored - 1,
+  littleEndian: PLATFORM_LITTLE_ENDIAN,
+});
 
 /**
  * Samples of a grayscale or interleaved RGB frame: masked to Bits Stored,
@@ -247,9 +341,7 @@ function asPlainFrame(bytes: Uint8Array, format: NativePixelFormat) {
   if (format.photometricInterpretation === 'YBR_FULL') {
     const stored = bytes.subarray(0, pixels * 3);
     return {
-      bytes: ybrFullAsRgb(
-        planar ? planesAsInterleaved(stored, pixels) : stored
-      ),
+      bytes: ybrFullAsRgb(planar ? planesAsInterleaved(stored, 3, 1) : stored),
       format: asRgb(format),
     };
   }
@@ -299,6 +391,21 @@ export function decodeNativeFrame(
   return plainSamples(plain.bytes, plain.format, Target);
 }
 
+/** The `bits` bits from bit `start` of bytes packed lowest bit first. */
+export function packedSample(
+  bytes: ArrayLike<number>,
+  start: number,
+  bits: number
+) {
+  let word = 0;
+  for (let bit = 0; bit < bits; bit += 1) {
+    // Division, not 32 bit operators: positions run past 2^31.
+    const at = start + bit;
+    word |= ((bytes[Math.floor(at / 8)] >> (at % 8)) & 1) << bit;
+  }
+  return word;
+}
+
 /**
  * Samples packed end to end with no padding, lowest bit first, as whole
  * little endian words. Frames of such samples share bytes at their boundaries.
@@ -309,38 +416,34 @@ function unpackSamples(bytes: Uint8Array, count: number, bits: number) {
       `Pixel Data holds ${bytes.length * 8} bits; its frames need ${count * bits}`
     );
   const words = bits <= 8 ? new Uint8Array(count) : new Uint16Array(count);
-  for (let index = 0; index < count; index += 1) {
-    let word = 0;
-    for (let bit = 0; bit < bits; bit += 1) {
-      const at = index * bits + bit;
-      word |= ((bytes[at >> 3] >> (at & 7)) & 1) << bit;
-    }
-    words[index] = word;
-  }
+  for (let index = 0; index < count; index += 1)
+    words[index] = packedSample(bytes, index * bits, bits);
   return new Uint8Array(words.buffer);
 }
 
 const isPacked = (bitsAllocated: number) => bitsAllocated % 8 !== 0;
 
 /**
- * Decodes back-to-back native frames, one per format, into one run of
- * samples.
+ * Decodes `frames` back-to-back native frames, in the formats `frameFormats`
+ * gives, into one run of samples.
  */
 export function decodeNativeFrames(
   bytes: Uint8Array,
   formats: readonly NativePixelFormat[],
-  Target: VolumeBufferConstructor
-): DecodedPixels {
+  Target: VolumeBufferConstructor,
+  frames = formats.length
+): DecodedPixels & Readonly<{ data: VolumeBuffer }> {
   const { columns, rows, bitsAllocated, samplesPerPixel } = formats[0];
   // The words pair bytes from the start of Pixel Data, not of each frame.
   if (formats[0].swappedPairs)
     return decodeNativeFrames(
       swapPairs(bytes),
       formats.map((format) => ({ ...format, swappedPairs: false })),
-      Target
+      Target,
+      frames
     );
   if (isPacked(bitsAllocated)) {
-    const samples = columns * rows * samplesPerPixel * formats.length;
+    const samples = columns * rows * samplesPerPixel * frames;
     const whole = Math.ceil(bitsAllocated / 8) * 8;
     return decodeNativeFrames(
       unpackSamples(bytes, samples, bitsAllocated),
@@ -349,92 +452,211 @@ export function decodeNativeFrames(
         bitsAllocated: whole,
         littleEndian: PLATFORM_LITTLE_ENDIAN,
       })),
-      Target
+      Target,
+      frames
     );
   }
+  const frameLength = frameByteLength(formats[0]);
+  const stored = bytes.subarray(0, frameLength * frames);
+  const shift = storedShift(stored, formats[0]);
+  if (shift > 0)
+    return decodeNativeFrames(
+      shiftedDown(stored, formats[0], shift),
+      formats.map(lowAligned),
+      Target,
+      frames
+    );
   const components = decodedComponents(formats[0]);
   const count = columns * rows * components;
-  const frameLength = frameByteLength(formats[0]);
-  const data = new Target(count * formats.length);
-  const ranges = formats.map((format, frame) => {
+  const data = new Target(count * frames);
+  const ranges = Array.from({ length: frames }, (_, frame) => {
     const { samples, range } = decodeNativeFrame(
       bytes.subarray(frame * frameLength),
-      format,
+      formatOf(formats, frame),
       Target
     );
     data.set(samples, frame * count);
     return range;
   });
-  const range = Array.from({ length: components }, (_, component) => {
-    const each = ranges.map((frameRange) => frameRange[component]);
-    return [
-      Math.min(...each.map(([low]) => low)),
-      Math.max(...each.map(([, high]) => high)),
-    ] as const;
-  });
-  return { data, size: [columns, rows, formats.length], components, range };
+  // Reduced rather than spread: a lone instance can have more frames than a call takes arguments.
+  const range = Array.from({ length: components }, (_, component) =>
+    ranges.reduce(
+      ([low, high], frameRange) =>
+        [
+          Math.min(low, frameRange[component][0]),
+          Math.max(high, frameRange[component][1]),
+        ] as const,
+      [Infinity, -Infinity] as const
+    )
+  );
+  return { data, size: [columns, rows, frames], components, range };
+}
+
+/** Back-to-back frames as `decodeNativeFrames` takes them, in a form a worker can be sent. */
+export type NativeFramesJob = Readonly<{
+  value: Uint8Array;
+  formats: readonly NativePixelFormat[];
+  frameCount: number;
+  target: VolumeBufferName;
+}>;
+
+export const decodeNativeFramesJob = (job: NativeFramesJob) =>
+  decodeNativeFrames(
+    job.value,
+    job.formats,
+    volumeBufferType(job.target),
+    job.frameCount
+  );
+
+/** Decodes the frames of a unit that covers a whole instance. */
+type DecodeSharedFrames = (
+  job: NativeFramesJob,
+  signal: AbortSignal
+) => Awaitable<DecodedPixels>;
+
+type FrameRun = Readonly<{
+  firstFrame: number;
+  frames: number;
+  frameLength: number;
+}>;
+
+/**
+ * The whole frames `bytes` holds of `run`, in their formats. Bytes that run
+ * out first give the frames they hold, and say why the rest are missing.
+ */
+function wholeFrames(
+  instance: Instance,
+  format: NativePixelFormat,
+  run: FrameRun,
+  bytes: Uint8Array
+) {
+  const { firstFrame, frames, frameLength } = run;
+  // A lone last byte of swapped pairs is missing its partner.
+  const usable = format.swappedPairs
+    ? bytes.length - (bytes.length % 2)
+    : bytes.length;
+  const whole = Math.min(frames, Math.floor(usable / frameLength));
+  const missing =
+    whole < frames
+      ? new Error(
+          `A frame needs ${frameLength} bytes of Pixel Data; ${usable - whole * frameLength} were read`
+        )
+      : undefined;
+  if (missing !== undefined && whole === 0) throw missing;
+  const formats = frameFormats(format, instance.dataset, whole, firstFrame);
+  return { formats, whole, missing };
 }
 
 /**
  * The one unit that reads every frame of an instance whose frames share
- * bytes or 16 bit words at their boundaries: samples packed across bytes, and
- * big endian byte pairs in frames of odd length. Undefined for any other.
+ * bytes or 16 bit words at their boundaries (samples packed across bytes, and
+ * big endian byte pairs in frames of odd length), or whose High Bit every
+ * word must agree with. Undefined for any other. `decodeShared` decodes it,
+ * since a pass over every word can stall the calling thread.
  */
-function sharedBytesUnit(instance: Instance, Target: VolumeBufferConstructor) {
-  const { pixelData, dataset, transferSyntaxUid } = instance;
-  if (!pixelData?.length) return undefined;
-  const capability = nativeCapability(
-    instance,
-    transferSyntaxUid !== EXPLICIT_VR_BIG_ENDIAN
-  );
+function sharedBytesUnit(
+  instance: Instance,
+  capability: NativeCapability,
+  Target: VolumeBufferConstructor,
+  decodeShared: DecodeSharedFrames
+) {
+  const { pixelData, dataset } = instance;
+  if (pixelData?.length === undefined || pixelData.length === 0)
+    return undefined;
   const packed = isPacked(shapeOf(instance).bitsAllocated);
   if (capability.kind === 'declined')
     return packed ? { declined: capability.reason } : undefined;
   const { format } = capability;
   const oddPairs = format.swappedPairs && frameByteLength(format) % 2 === 1;
-  if (!packed && !oddPairs) return undefined;
+  if (!packed && !oddPairs && claimedShift(format) === 0) return undefined;
   const frames = frameCount(dataset);
-  const formats = frameFormats(format, dataset, frames);
   const start = pixelData.valueOffset;
+  const run = { firstFrame: 0, frames, frameLength: frameByteLength(format) };
+  const target = volumeBufferName(Target);
   return [
     {
       firstFrame: 0,
       frames,
       range: { start, end: start + pixelData.length },
-      decode: (bytes: Uint8Array) => decodeNativeFrames(bytes, formats, Target),
+      decode: async (bytes: Uint8Array, signal: AbortSignal) => {
+        const { formats, whole, missing } = wholeFrames(
+          instance,
+          format,
+          run,
+          bytes
+        );
+        const job = { value: bytes, formats, frameCount: whole, target };
+        return { ...(await decodeShared(job, signal)), missing };
+      },
     },
   ];
 }
 
-/** Decodes each frame of an uncompressed instance from its own ranged read. */
-export const nativeFrameDecoder: PixelDecoder = {
+/** Uncompressed units read whole frames, this many bytes or more except a member's last. */
+const UNIT_BYTES = 64 * 1024;
+
+/** Decodes the whole frames `bytes` holds of `run` on the calling thread. */
+function decodeFrameRun(
+  instance: Instance,
+  format: NativePixelFormat,
+  run: FrameRun,
+  Target: VolumeBufferConstructor
+) {
+  return (bytes: Uint8Array): DecodedPixels => {
+    const { formats, whole, missing } = wholeFrames(
+      instance,
+      format,
+      run,
+      bytes
+    );
+    return {
+      ...decodeNativeFrames(bytes, formats, Target, whole),
+      missing,
+    };
+  };
+}
+
+/**
+ * Decodes an uncompressed instance from ranged reads of whole frames, at
+ * least `unitBytes` a read except a member's last, so tiny frames do not each
+ * cost a read, a decode and an update.
+ */
+export const createNativeFrameDecoder = ({
+  unitBytes = UNIT_BYTES,
+  decodeShared = decodeNativeFramesJob,
+}: Readonly<{
+  unitBytes?: number;
+  decodeShared?: DecodeSharedFrames;
+}> = {}): PixelDecoder => ({
   name: 'Native frames',
   plan: (instance, Target) => {
-    const shared = sharedBytesUnit(instance, Target);
+    // An indexed instance's byte order is its syntax's, as here.
+    const capability = nativeCapability(
+      instance,
+      instance.transferSyntaxUid !== EXPLICIT_VR_BIG_ENDIAN
+    );
+    const shared = sharedBytesUnit(instance, capability, Target, decodeShared);
     if (shared) return shared;
     const index = indexFrames(instance);
     if (index.kind === 'unindexed') return { declined: index.detail };
-    const capability = nativeCapability(instance, index.littleEndian);
     if (capability.kind === 'declined') return { declined: capability.reason };
-    const formats = frameFormats(
-      capability.format,
-      instance.dataset,
-      index.frames.length
-    );
-    return index.frames.map((range, frame) => ({
-      firstFrame: frame,
-      frames: 1,
-      range,
-      decode: (bytes) => {
-        const format = formats[frame];
-        const decoded = decodeNativeFrame(bytes, format, Target);
-        return {
-          data: decoded.samples,
-          size: [format.columns, format.rows, 1],
-          components: decoded.components,
-          range: decoded.range,
-        };
-      },
-    }));
+    const { frameLength, frames, start } = index;
+    const perUnit = Math.ceil(unitBytes / frameLength);
+    return Array.from({ length: Math.ceil(frames / perUnit) }, (_, unit) => {
+      const firstFrame = unit * perUnit;
+      const count = Math.min(perUnit, frames - firstFrame);
+      const from = start + firstFrame * frameLength;
+      return {
+        firstFrame,
+        frames: count,
+        range: { start: from, end: from + count * frameLength },
+        decode: decodeFrameRun(
+          instance,
+          capability.format,
+          { firstFrame, frames: count, frameLength },
+          Target
+        ),
+      };
+    });
   },
-};
+});

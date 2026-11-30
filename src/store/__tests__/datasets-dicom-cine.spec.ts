@@ -6,8 +6,6 @@ import {
   cineInstance,
   TS_JPEG_BASELINE,
 } from '@/src/core/cine/__tests__/cineFixtures';
-import DicomCineImage from '@/src/core/cine/DicomCineImage';
-import { useImageCacheStore } from '@/src/store/image-cache';
 import {
   imageFactory,
   onlyId,
@@ -15,11 +13,14 @@ import {
   STUDY_UID,
 } from '@/src/store/__tests__/dicomImportFixtures';
 import { useDICOMStore } from '@/src/store/datasets-dicom';
+import { isCineImage } from '@/src/core/cine/isCineImage';
 
 const SERIES = {
   [Tags.SeriesNumber]: '7',
   [Tags.SeriesDescription]: 'Unsupported native cine',
 };
+
+const JPEG_2000 = '1.2.840.10008.1.2.4.91';
 
 // MONOCHROME1 native pixels are a clip the cine player does not support.
 const unsupported = () =>
@@ -43,7 +44,6 @@ describe('DICOM store cine routing', () => {
 
     const id = onlyId(result);
     expect(result.volumes[id]).toEqual([clip]);
-    expect(useImageCacheStore().imageById[id]).toBe(created[0]);
     expect(store.volumeInfo[id]).toMatchObject({
       NumberOfSlices: 2,
       VolumeID: id,
@@ -67,7 +67,6 @@ describe('DICOM store cine routing', () => {
 
     expect(created).toHaveLength(0);
     expect(store.volumeInfo[id].kind).toBe('cine');
-    expect(useImageCacheStore().imageById[id]).toBeInstanceOf(DicomCineImage);
   });
 
   it('reuses an unsupported cine clip that already loaded as a volume', () => {
@@ -76,6 +75,36 @@ describe('DICOM store cine routing', () => {
     const first = store.importInstances([unsupported()], { createImage });
     const repeated = store.importInstances([unsupported()], { createImage });
     expect(Object.keys(repeated.volumes)).toEqual(Object.keys(first.volumes));
+    expect(created).toHaveLength(1);
+  });
+
+  it('keeps playing a clip when a copy the player cannot read arrives', () => {
+    const { created, createImage } = imageFactory();
+    const store = useDICOMStore();
+    const id = onlyId(store.importInstances([cineInstance()], { createImage }));
+
+    store.importInstances(
+      [cineInstance({}, { transferSyntaxUid: JPEG_2000 })],
+      { createImage }
+    );
+
+    expect(isCineImage(id)).toBe(true);
+    expect(created).toHaveLength(0);
+  });
+
+  it('keeps a clip shown as a volume when a copy that plays arrives', () => {
+    const { created, createImage } = imageFactory();
+    const store = useDICOMStore();
+    const id = onlyId(
+      store.importInstances(
+        [cineInstance({}, { transferSyntaxUid: JPEG_2000 })],
+        { createImage }
+      )
+    );
+
+    store.importInstances([cineInstance()], { createImage });
+
+    expect(isCineImage(id)).toBe(false);
     expect(created).toHaveLength(1);
   });
 });
@@ -94,11 +123,6 @@ it('imports two same-shaped ultrasound clips as separate playable cine volumes',
     'cine',
     'cine',
   ]);
-  expect(
-    Object.keys(result.volumes).map(
-      (id) => useImageCacheStore().imageById[id] instanceof DicomCineImage
-    )
-  ).toEqual([true, true]);
   expect(created).toHaveLength(0);
 });
 

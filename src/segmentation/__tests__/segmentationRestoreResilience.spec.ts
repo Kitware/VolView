@@ -196,7 +196,11 @@ describe('migrated segment groups: resilient restore', () => {
     expect(groups).toEqual(new Set());
     expect(boundMasks()).toEqual([]);
     expect(skipped).toEqual([
-      { name: 'sg-tumor', reason: 'parent image did not load' },
+      {
+        name: 'sg-tumor',
+        reason: 'parent image did not load',
+        parentImage: 'ds-missing',
+      },
     ]);
   });
 
@@ -348,7 +352,11 @@ describe('migrated segment groups: resilient restore', () => {
 
     expect(groups).toEqual(new Set());
     expect(skipped).toEqual([
-      { name: 'sg-tumor', reason: 'parent image did not load' },
+      {
+        name: 'sg-tumor',
+        reason: 'parent image did not load',
+        parentImage: 'ds-missing',
+      },
     ]);
     expect(removeSpy).toHaveBeenCalledTimes(1);
     expect(removeSpy).toHaveBeenCalledWith('store-seg');

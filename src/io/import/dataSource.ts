@@ -57,6 +57,8 @@ export type StateFileLeaf = {
   stateID: string;
   /** Archive members to select in order, from the outermost archive inwards. */
   archivePaths?: string[];
+  /** The dataset was saved as one volume, which its members restore as again. */
+  savedVolume?: true;
 };
 
 /**

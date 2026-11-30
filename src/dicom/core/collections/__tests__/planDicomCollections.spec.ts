@@ -14,6 +14,12 @@ import {
   makeFacts,
   tiltedOrientation,
 } from './instanceFactsFixture';
+import { readInstanceDetails } from '../instanceFacts';
+import type { DicomDataset } from '../../metadata/dicomDataset';
+import {
+  concatenation,
+  concatenationPart,
+} from '../../volume/__tests__/enhancedFixture';
 
 const SERIES_KEY = 'series-1';
 
@@ -51,7 +57,7 @@ describe('planDicomCollections', () => {
     expect(collections).toHaveLength(1);
     expect(collections[0].members[0]).toBe(a);
     expect(collections[0].members[1]).toBe(b);
-    expect(collections[0].label).toBeNull();
+    expect(collections[0].label).toBeUndefined();
     expect(collections[0].warnings).toEqual([]);
   });
 
@@ -60,9 +66,9 @@ describe('planDicomCollections', () => {
     ['columns', { columns: '8' }],
     ['samplesPerPixel', { samplesPerPixel: '3' }],
     ['numberOfFrames', { numberOfFrames: '2' }],
-    ['rows', { rows: null }],
-    ['columns', { columns: null }],
-    ['samplesPerPixel', { samplesPerPixel: null }],
+    ['rows', { rows: undefined }],
+    ['columns', { columns: undefined }],
+    ['samplesPerPixel', { samplesPerPixel: undefined }],
   ];
 
   it.each(differingFacts)(
@@ -142,7 +148,7 @@ describe('planDicomCollections', () => {
 
   it('buckets a chain of anonymous near orientations the same under permutation', () => {
     const [x, y, z] = [0, CHAIN, 2 * CHAIN].map((theta, position) =>
-      makeFacts(null, {
+      makeFacts(undefined, {
         orientation: tiltedOrientation(theta),
         projectedPosition: position,
       })
@@ -156,18 +162,18 @@ describe('planDicomCollections', () => {
 
   it('buckets an unreadable orientation on its own', () => {
     const a = makeFacts('uid-a');
-    const b = makeFacts('uid-b', { orientation: null });
+    const b = makeFacts('uid-b', { orientation: undefined });
 
     const collections = plan([a, b]);
 
     expect(collections).toHaveLength(2);
     expect(uidsOf(collectionWith(collections, 'uid-b'))).toEqual(['uid-b']);
-    expect(collectionWith(collections, 'uid-b').orientation).toBeNull();
+    expect(collectionWith(collections, 'uid-b').orientation).toBeUndefined();
   });
 
   it('never merges instances that have no SOP Instance UID', () => {
-    const a = makeFacts(null, { projectedPosition: 0, instanceNumber: 1 });
-    const b = makeFacts(null, { projectedPosition: 1, instanceNumber: 2 });
+    const a = makeFacts(undefined, { projectedPosition: 0, instanceNumber: 1 });
+    const b = makeFacts(undefined, { projectedPosition: 1, instanceNumber: 2 });
 
     const collections = plan([a, b]);
 
@@ -228,7 +234,7 @@ describe('planDicomCollections', () => {
     const numbered = makeFacts('uid-b', { projectedPosition: 3 });
     const unnumbered = makeFacts('uid-a', {
       projectedPosition: 3,
-      instanceNumber: null,
+      instanceNumber: undefined,
     });
     const low = makeFacts('uid-c', { projectedPosition: 0 });
 
@@ -239,7 +245,7 @@ describe('planDicomCollections', () => {
 
   it('breaks a shared position between anonymous members on instance number', () => {
     const [a, b] = [1, 2].map((instanceNumber) =>
-      makeFacts(null, { projectedPosition: 0, instanceNumber })
+      makeFacts(undefined, { projectedPosition: 0, instanceNumber })
     );
     const forward = plan([a, b]);
 
@@ -249,11 +255,11 @@ describe('planDicomCollections', () => {
 
   it('keeps an unreadable position out of the collection it cannot be placed in', () => {
     const blind = makeFacts('uid-a', {
-      projectedPosition: null,
+      projectedPosition: undefined,
       instanceNumber: 3,
     });
     const alsoBlind = makeFacts('uid-c', {
-      projectedPosition: null,
+      projectedPosition: undefined,
       instanceNumber: 1,
     });
     const seen = makeFacts('uid-b', {
@@ -265,7 +271,7 @@ describe('planDicomCollections', () => {
 
     expect(collections).toHaveLength(2);
     expect(uidsOf(collectionWith(collections, 'uid-b'))).toEqual(['uid-b']);
-    expect(collectionWith(collections, 'uid-b').label).toBeNull();
+    expect(collectionWith(collections, 'uid-b').label).toBeUndefined();
 
     const unknown = collectionWith(collections, 'uid-a');
     expect(uidsOf(unknown)).toEqual(['uid-c', 'uid-a']);
@@ -275,22 +281,22 @@ describe('planDicomCollections', () => {
 
   it('says nothing about a series that is one positionless instance', () => {
     const alone = makeFacts('uid-a', {
-      projectedPosition: null,
+      projectedPosition: undefined,
       instanceNumber: 1,
     });
 
     const collections = plan([alone]);
 
     expect(collections).toHaveLength(1);
-    expect(collections[0].label).toBeNull();
+    expect(collections[0].label).toBeUndefined();
     expect(collections[0].warnings).toEqual([]);
   });
 
   // Two radiograph views of one series: no volume holds either out.
   it('names only what differs between positionless images with no positioned sibling', () => {
     const collections = plan([
-      makeFacts('uid-a', { projectedPosition: null, rows: '4' }),
-      makeFacts('uid-b', { projectedPosition: null, rows: '8' }),
+      makeFacts('uid-a', { projectedPosition: undefined, rows: '4' }),
+      makeFacts('uid-b', { projectedPosition: undefined, rows: '8' }),
     ]);
 
     expect(collections.map((collection) => collection.label)).toEqual([
@@ -304,7 +310,7 @@ describe('planDicomCollections', () => {
 
   it('names a lone positionless instance beside a volume it missed', () => {
     const alone = makeFacts('uid-a', {
-      projectedPosition: null,
+      projectedPosition: undefined,
       instanceNumber: 1,
     });
     const seen = makeFacts('uid-b', {
@@ -319,32 +325,32 @@ describe('planDicomCollections', () => {
 
   it('orders a positionless stack on instance number, then SOP Instance UID', () => {
     const second = makeFacts('uid-b', {
-      projectedPosition: null,
+      projectedPosition: undefined,
       instanceNumber: 4,
     });
     const first = makeFacts('uid-a', {
-      projectedPosition: null,
+      projectedPosition: undefined,
       instanceNumber: 4,
     });
     const earlier = makeFacts('uid-c', {
-      projectedPosition: null,
+      projectedPosition: undefined,
       instanceNumber: 1,
     });
 
     const collections = plan([second, first, earlier]);
 
     expect(uidsOf(collections[0])).toEqual(['uid-c', 'uid-a', 'uid-b']);
-    expect(collections[0].label).toBeNull();
+    expect(collections[0].label).toBeUndefined();
   });
 
   it('keeps input order when neither position nor instance number reads', () => {
     const second = makeFacts('uid-b', {
-      projectedPosition: null,
-      instanceNumber: null,
+      projectedPosition: undefined,
+      instanceNumber: undefined,
     });
     const first = makeFacts('uid-a', {
-      projectedPosition: null,
-      instanceNumber: null,
+      projectedPosition: undefined,
+      instanceNumber: undefined,
     });
 
     const collections = plan([second, first]);
@@ -407,7 +413,7 @@ describe('planDicomCollections', () => {
   it('holds every instance exactly once, under a key no other collection shares', () => {
     const instances = [
       ...permutable(),
-      makeFacts('uid-7', { projectedPosition: null }),
+      makeFacts('uid-7', { projectedPosition: undefined }),
       makeFacts('uid-8', { rows: '8' }),
     ];
 
@@ -454,7 +460,7 @@ describe('planDicomCollections semantic partition', () => {
   });
 
   it('partitions each orientation bucket on its own', () => {
-    const stack = [...pass('1', [0, 2]), ...pass('2', [1, 3])];
+    const stack = [...pass('1', [0, 2]), ...pass('2', [0.5, 2.5])];
     const scout = makeFacts('scout', {
       orientation: tiltedOrientation(BEYOND),
       acquisitionNumber: '1',
@@ -463,13 +469,70 @@ describe('planDicomCollections semantic partition', () => {
     const collections = plan([...stack, scout]);
 
     expect(collections).toHaveLength(3);
-    expect(collectionWith(collections, 'scout').label).toBeNull();
+    expect(collectionWith(collections, 'scout').label).toBeUndefined();
     expect(collectionWith(collections, 'acq1-0').label).toBe('acquisition 1');
     expect(uidsOf(collectionWith(collections, 'acq1-0'))).toEqual([
       'acq1-0',
       'acq1-1',
     ]);
     expect(collectionWith(collections, 'acq2-0').label).toBe('acquisition 2');
+  });
+
+  it('warns that copies of one plane printed a hair apart repeat a position', () => {
+    const collections = plan(
+      [40, 40.0004, 40.0007, 40.0009].map((z, i) =>
+        makeFacts(`uid-${i}`, {
+          projectedPosition: z,
+          instanceNumber: i + 1,
+          acquisitionNumber: String(i + 1),
+        })
+      )
+    );
+
+    expect(collections).toHaveLength(1);
+    expect(collections[0].warnings).toEqual([REPEATED_POSITIONS_WARNING]);
+    expect(collections[0].reconstruction.sliceSpacing).toBeUndefined();
+  });
+
+  it('plans a micrometer stack of micrometer pixels as a regular volume', () => {
+    // Instance numbers run against position, so ordering by them would show.
+    const collections = plan(
+      Array.from({ length: 10 }, (_, i) =>
+        makeFacts(`uid-${i}`, {
+          projectedPosition: Number((i * 0.001).toFixed(4)),
+          pixelSpacing: [0.001, 0.001],
+          instanceNumber: 10 - i,
+        })
+      )
+    );
+
+    expect(collections).toHaveLength(1);
+    expect(collections[0].warnings).toEqual([]);
+    expect(collections[0].reconstruction.kind).toBe('regular');
+    expect(collections[0].reconstruction.sliceSpacing).toBeCloseTo(0.001, 12);
+    expect(uidsOf(collections[0])).toEqual(
+      Array.from({ length: 10 }, (_, i) => `uid-${i}`)
+    );
+  });
+
+  it('breaks copies of one plane printed a hair apart on instance number', () => {
+    // The UIDs sort against the instance numbers.
+    const collections = plan(
+      [40.0009, 40, 40.0007, 40.0004].map((z, i) =>
+        makeFacts(`uid-${'dcba'[i]}`, {
+          projectedPosition: z,
+          instanceNumber: i + 1,
+        })
+      )
+    );
+
+    expect(collections).toHaveLength(1);
+    expect(uidsOf(collections[0])).toEqual([
+      'uid-d',
+      'uid-c',
+      'uid-b',
+      'uid-a',
+    ]);
   });
 
   it('warns that an unevenly spaced collection is not one regular volume', () => {
@@ -481,10 +544,10 @@ describe('planDicomCollections semantic partition', () => {
     expect(collections[0].warnings).toEqual([IRREGULAR_VOLUME_WARNING]);
   });
 
-  it('leaves an evenly spaced collection unwarned and unlabelled', () => {
+  it('leaves an evenly spaced collection unwarned and unlabeled', () => {
     const collections = plan(pass('1', [0, 4, 8, 12]));
 
-    expect(collections[0].label).toBeNull();
+    expect(collections[0].label).toBeUndefined();
     expect(collections[0].warnings).toEqual([]);
   });
 
@@ -507,6 +570,37 @@ describe('planDicomCollections semantic partition', () => {
     expect(collections).toHaveLength(1);
     expect(uidsOf(collections[0])).toEqual(stack.map((m) => m.sopInstanceUid));
     expect(collections[0].warnings).toEqual([IN_PLANE_SHIFT_WARNING]);
+  });
+
+  it('stacks a separated pass on the axes its own slices declare', () => {
+    const tilted = tiltedOrientation(WITHIN);
+    const normal = [0, -Math.sin(WITHIN), Math.cos(WITHIN)];
+    const straight = pass(
+      '1',
+      Array.from({ length: 20 }, (_, i) => i * 2)
+    );
+    // One more slice than the straight pass, so its cosines win the bucket.
+    const leaning = Array.from({ length: 21 }, (_, i) =>
+      makeFacts(`acq2-${i}`, {
+        orientation: tilted,
+        position: normal.map((value) => value * (i * 2 + 1)),
+        instanceNumber: i + 1,
+        acquisitionNumber: '2',
+      })
+    );
+
+    const collections = plan([...straight, ...leaning]);
+    const first = collectionWith(collections, 'acq1-0');
+    const second = collectionWith(collections, 'acq2-0');
+
+    expect(collections).toHaveLength(2);
+    expect(first.orientation).toEqual(IDENTITY_ORIENTATION);
+    expect(first.reconstruction.kind).toBe('regular');
+    expect(first.reconstruction.sliceSpacing).toBeCloseTo(2, 9);
+    expect(first.warnings).toEqual([]);
+    expect(second.orientation).toEqual(tilted);
+    expect(second.reconstruction.kind).toBe('regular');
+    expect(second.warnings).toEqual([]);
   });
 
   // A 358mm field of view, so a lean shows at the far corner of a slice.
@@ -533,7 +627,7 @@ describe('planDicomCollections semantic partition', () => {
     }
   );
 
-  it('warns when a slice leans off the volume axes by more than a tenth of a millimetre', () => {
+  it('warns when a slice leans off the volume axes by more than a tenth of a millimeter', () => {
     const collections = plan(wideStack('wide-stray', 0.001));
 
     expect(collections).toHaveLength(1);
@@ -544,7 +638,7 @@ describe('planDicomCollections semantic partition', () => {
   it('does not assume a physical scale when judging an unknown pixel spacing', () => {
     const members = wideStack('wide-stray', 0.001).map((member) => ({
       ...member,
-      pixelSpacing: null,
+      pixelSpacing: undefined,
     }));
 
     expect(plan(members)[0].warnings).not.toContain(NONPARALLEL_SLICES_WARNING);
@@ -553,7 +647,9 @@ describe('planDicomCollections semantic partition', () => {
 
 describe('independent multi-frame instances', () => {
   it('keeps anonymous clip keys stable when an earlier clip is removed', () => {
-    const clips = [0, 1, 2].map(() => makeFacts(null, { numberOfFrames: '3' }));
+    const clips = [0, 1, 2].map(() =>
+      makeFacts(undefined, { numberOfFrames: '3' })
+    );
     const before = plan(clips.slice(0, 2));
     const after = plan(clips.slice(1));
     const keyOf = (collections: DicomCollection[], member: InstanceFacts) =>
@@ -564,13 +660,13 @@ describe('independent multi-frame instances', () => {
     expect(keyOf(after, clips[2])).not.toEqual(keyOf(before, clips[0]));
   });
 
-  it.each([null, 0])(
-    'keeps equal-shaped clips separate and unlabelled at position %s',
+  it.each([undefined, 0])(
+    'keeps equal-shaped clips separate and unlabeled at position %s',
     (position) => {
       const instances = ['clip-a', 'clip-b'].map((uid) =>
         makeFacts(uid, {
           numberOfFrames: '3',
-          position: position === null ? null : [0, 0, position],
+          position: position === undefined ? undefined : [0, 0, position],
           projectedPosition: position,
         })
       );
@@ -579,7 +675,7 @@ describe('independent multi-frame instances', () => {
         ['clip-a'],
         ['clip-b'],
       ]);
-      expect(collections.map((c) => c.label)).toEqual([null, null]);
+      expect(collections.map((c) => c.label)).toEqual([undefined, undefined]);
       expect(new Set(collections.map((c) => JSON.stringify(c.key))).size).toBe(
         2
       );
@@ -608,9 +704,9 @@ describe('acquisition descriptors', () => {
       ]);
 
       expect(collections).toHaveLength(2);
-      expect(collections.every((collection) => collection.label !== null)).toBe(
-        true
-      );
+      expect(
+        collections.every((collection) => collection.label !== undefined)
+      ).toBe(true);
       expect(
         new Set(collections.map((collection) => collection.label)).size
       ).toBe(2);
@@ -634,7 +730,7 @@ describe('acquisition descriptors', () => {
 
   it('keeps an unknown sequence separate from a named sequence on one plane', () => {
     const collections = plan([
-      makeFacts('unknown', { sequenceName: null }),
+      makeFacts('unknown', { sequenceName: undefined }),
       makeFacts('known', { sequenceName: '*ep_b0' }),
     ]);
 
@@ -683,7 +779,7 @@ describe('acquisition descriptors', () => {
 
   it('keeps anonymous single-plane ordering stable across descriptor differences', () => {
     const members = ['second', 'first'].map((sequenceName) =>
-      makeFacts(null, { sequenceName })
+      makeFacts(undefined, { sequenceName })
     );
 
     expect(plan(members)).toEqual(plan([...members].reverse()));
@@ -694,8 +790,8 @@ describe('acquisition descriptors', () => {
       ['first', 'second'].map((sequenceName) =>
         makeFacts(sequenceName, {
           sequenceName,
-          orientation: null,
-          position: null,
+          orientation: undefined,
+          position: undefined,
         })
       )
     );
@@ -707,5 +803,75 @@ describe('acquisition descriptors', () => {
     expect(collections.flatMap((collection) => collection.warnings)).toEqual(
       []
     );
+  });
+});
+
+describe('concatenations', () => {
+  const factsOf = (parts: DicomDataset[]) =>
+    parts.map((part) => readInstanceDetails(part).facts);
+
+  it.each([
+    ['against', [[0, 1], [2, 3, 4], [5]]],
+    ['along', [[5, 4], [3, 2, 1], [0]]],
+  ])(
+    'joins the parts stored %s the slice normal into one stack in frame order',
+    (_, zs) => {
+      const parts = factsOf(concatenation(zs));
+
+      const collections = plan([parts[2], parts[0], parts[1]]);
+
+      expect(collections).toHaveLength(1);
+      expect(collections[0]).toMatchObject({
+        members: parts,
+        reconstruction: { kind: 'regular', sliceSpacing: 1 },
+        label: undefined,
+        warnings: [],
+      });
+    }
+  );
+
+  it('judges the joined frames as one stack', () => {
+    const parts = factsOf(
+      concatenation([
+        [0, 1],
+        [3, 4],
+      ])
+    );
+
+    const [collection] = plan(parts);
+
+    expect(collection.members).toEqual(parts);
+    expect(collection.reconstruction).toMatchObject({
+      kind: 'irregular',
+      reason: 'uneven-slice-spacing',
+    });
+    expect(collection.warnings).toEqual([IRREGULAR_VOLUME_WARNING]);
+  });
+
+  it('keeps apart the parts of a concatenation whose frame offsets leave a gap', () => {
+    const joined = factsOf(
+      concatenation([
+        [0, 1],
+        [2, 3],
+      ])
+    );
+    const other = '1.2.826.0.1.3680043.9.7.901';
+    const otherPart = (zs: number[], number: number, offset: number) =>
+      concatenationPart(
+        zs,
+        { number, offset },
+        { '00080018': `${other}.${number}`, '00209161': other }
+      );
+    const gapped = factsOf([
+      otherPart([10, 11], 1, 0),
+      otherPart([14, 15], 3, 4),
+    ]);
+
+    const collections = plan([...gapped, ...joined]);
+
+    expect(collections.map((collection) => collection.members)).toEqual(
+      expect.arrayContaining([joined, [gapped[0]], [gapped[1]]])
+    );
+    expect(collections).toHaveLength(3);
   });
 });

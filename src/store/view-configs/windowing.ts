@@ -20,6 +20,8 @@ import {
   type WindowingAutoRanges,
 } from '@/src/constants';
 import { useImageStatsStore } from '@/src/store/image-stats';
+import { useImageCacheStore } from '@/src/store/image-cache';
+import DicomVolumeImage from '@/src/core/streaming/dicomVolumeImage';
 import { createViewConfigSerializer } from '@/src/store/view-configs/common';
 import type { StateFile, ViewConfig } from '@/src/io/state-file/schema';
 import { WindowLevelConfig } from '@/src/store/view-configs/types';
@@ -97,11 +99,12 @@ export const useWindowingStore = defineStore('windowing', () => {
     return minMaxToWidthLevel(min, max);
   };
 
-  const defaultPreset = (dataID: string) =>
-    isDicomImage(dataID) &&
-    dicomStore.volumeInfo[dataID]?.PhotometricInterpretation === 'MONOCHROME1'
+  const defaultPreset = (dataID: string) => {
+    const image = useImageCacheStore().imageById[dataID];
+    return image instanceof DicomVolumeImage && image.isMonochrome1()
       ? { preset: MONOCHROME1_PRESET }
       : {};
+  };
 
   const computeDefaultConfig = (viewID: string, dataID: string) => {
     const defaults = {

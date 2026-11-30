@@ -1,8 +1,8 @@
 import type { ByteSource } from '@/src/dicom/core/source/byteSource';
 
-/** Hands out bytes a chunk at a time and counts what readers pulled and cancelled. */
+/** Hands out bytes a chunk at a time and counts what readers pulled and canceled. */
 export const trackedSource = (bytes: Uint8Array, chunkSize = bytes.length) => {
-  const stats = { reads: 0, delivered: 0, cancelled: 0 };
+  const stats = { reads: 0, delivered: 0, canceled: 0 };
   const source: ByteSource = {
     read: () => {
       stats.reads += 1;
@@ -19,7 +19,7 @@ export const trackedSource = (bytes: Uint8Array, chunkSize = bytes.length) => {
           controller.enqueue(chunk);
         },
         cancel: () => {
-          stats.cancelled += 1;
+          stats.canceled += 1;
         },
       });
     },
@@ -27,10 +27,10 @@ export const trackedSource = (bytes: Uint8Array, chunkSize = bytes.length) => {
   return { source, stats };
 };
 
-/** A source whose bytes never arrive; it reports when it is pulled and cancelled. */
+/** A source whose bytes never arrive; it reports when it is pulled and canceled. */
 export const hangingSource = () => {
   const pulled = Promise.withResolvers<void>();
-  const cancelled = Promise.withResolvers<unknown>();
+  const canceled = Promise.withResolvers<unknown>();
   const source: ByteSource = {
     read: () =>
       new ReadableStream<Uint8Array>({
@@ -38,8 +38,8 @@ export const hangingSource = () => {
           pulled.resolve();
           return new Promise<void>(() => {});
         },
-        cancel: (reason) => cancelled.resolve(reason),
+        cancel: (reason) => canceled.resolve(reason),
       }),
   };
-  return { source, pulled: pulled.promise, cancelled: cancelled.promise };
+  return { source, pulled: pulled.promise, canceled: canceled.promise };
 };

@@ -281,6 +281,33 @@ describe('DicomVolumeImage announcements', () => {
     expect(image.isLoaded()).toBe(true);
   });
 
+  it('windows the thumbnail to the middle slice before its update is announced', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const { decoder } = decodeTo((value) =>
+      Uint16Array.from(
+        { length: PIXELS_PER_SLICE },
+        (_, index) => 1000 * (value + 1) + index
+      )
+    );
+    // Only the middle slice decodes, so the load cannot finish and announce.
+    const { image, encoded, extents } = holder(async (request, signal) => {
+      const slice = await decoder(request, signal);
+      if (slice.data[0] !== 2000) await new Promise(() => {});
+      return slice;
+    });
+    const volume = stack(3);
+    image.setVolume(volume);
+    image.startLoad();
+    await until(() => volume.loaded[1] === 1);
+
+    await image.getThumbnail();
+
+    expect(extents).toEqual([]);
+    expect(encoded.map(({ data }) => Array.from(data))).toEqual([
+      [0, 85, 170, 255],
+    ]);
+  });
+
   it('drops the slices and errors a replaced volume had yet to announce', async () => {
     const { image, extents, errors, release } = await heldLoad({
       failFirst: true,
@@ -327,8 +354,9 @@ describe('DicomVolumeImage failures', () => {
   });
 
   it('settles once every frame of a multiframe instance loaded or failed', async () => {
+    // 64 KiB frames, so each frame is its own read.
     const file = fromBlob(
-      new Blob([nativePixelDicom({ rows: ROWS, columns: COLUMNS, frames: 3 })])
+      new Blob([nativePixelDicom({ rows: 256, columns: 128, frames: 3 })])
     );
     let frameReads = 0;
     // The second frame read fails; the header and other frames read normally.
@@ -351,7 +379,7 @@ describe('DicomVolumeImage failures', () => {
     await show(image, volumeOf([instance]));
 
     expect(errors.map(({ message }) => message)).toEqual([
-      expect.stringMatching(/frame 0 could not be read: reset$/),
+      expect.stringMatching(/frame 1 could not be read: reset$/),
     ]);
     expect(image.isLoading()).toBe(false);
     expect(image.isLoaded()).toBe(true);
@@ -377,6 +405,35 @@ describe('DicomVolumeImage failures', () => {
 
     expect(sliceOf(image, 1)).toEqual(filledWith(1));
     expect(decoded.filter((value) => value !== 1)).toHaveLength(2);
+    expect(image.isLoaded()).toBe(true);
+  });
+
+  it('keeps loading through a retry of a volume whose every slice failed', async () => {
+    let failing = true;
+    let open = false;
+    const gates: Array<() => void> = [];
+    const { decoder } = constantSlices();
+    const { image, extents } = holder(async (request, signal) => {
+      if (failing) throw new Error('corrupt slice');
+      if (!open)
+        await new Promise<void>((resolve) => {
+          gates.push(resolve);
+        });
+      return decoder(request, signal);
+    });
+    await show(image, stack(3));
+    failing = false;
+
+    image.startLoad();
+    await until(() => gates.length === 1);
+    gates[0]();
+    await until(() => extents.length === 1);
+
+    expect(image.isLoading()).toBe(true);
+    expect(image.isLoaded()).toBe(false);
+    open = true;
+    gates.slice(1).forEach((release) => release());
+    await idle(image);
     expect(image.isLoaded()).toBe(true);
   });
 });
@@ -510,7 +567,12 @@ describe('DicomVolumeImage thumbnails', () => {
   });
 
   it('thumbnails the new middle slice after the volume changes', async () => {
-    const { decoder } = constantSlices();
+    // Each slice lights a different pixel, so their thumbnails differ.
+    const { decoder } = decodeTo((value) =>
+      Uint16Array.from({ length: PIXELS_PER_SLICE }, (_, index) =>
+        index === value ? 1 : 0
+      )
+    );
     const { image, encoded } = holder(decoder);
     const slices = [0, 1, 2].map((z) => sliceAt(z));
     const full = volumeOf(slices);
@@ -526,13 +588,13 @@ describe('DicomVolumeImage thumbnails', () => {
 });
 
 describe('DicomVolumeImage segmentation', () => {
-  const segInstance = (bytes = 'seg-bytes') =>
+  const segInstance = () =>
     instanceFor(
       datasetFromTags([
         [Tags.Modality, 'SEG'],
         [Tags.SOPInstanceUID, '1.2.3.9'],
       ]),
-      fromBlob(new Blob([bytes]))
+      fromBlob(new Blob(['seg-bytes']))
     );
 
   it('shows the labelmap the segmentation reader makes of its bytes', async () => {
@@ -540,8 +602,8 @@ describe('DicomVolumeImage segmentation', () => {
     const metadata = { segmentAttributes: [] };
     const read: string[] = [];
     const { image } = holder(constantSlices().decoder, {
-      readSegmentation: async (file) => {
-        read.push(await file.text());
+      readSegmentation: async (bytes) => {
+        read.push(new TextDecoder().decode(bytes));
         return {
           image: labelmap,
           metadata: metadata as unknown as NonNullable<
@@ -551,7 +613,7 @@ describe('DicomVolumeImage segmentation', () => {
       },
     });
 
-    image.setSegmentation([segInstance()]);
+    image.setSegmentation(segInstance());
     image.startLoad();
     await idle(image);
 
@@ -562,19 +624,6 @@ describe('DicomVolumeImage segmentation', () => {
     expect(image.isLoaded()).toBe(true);
   });
 
-  it('reports a SEG object split over several files', async () => {
-    const { image, errors } = holder(constantSlices().decoder);
-
-    image.setSegmentation([segInstance('a'), segInstance('b')]);
-    image.startLoad();
-    await idle(image);
-
-    expect(errors.map(({ message }) => message)).toEqual([
-      expect.stringMatching(/multiple SEG files/),
-    ]);
-    expect(image.isLoaded()).toBe(false);
-  });
-
   it('has no thumbnail when the segmentation reader fails', async () => {
     const { image } = holder(constantSlices().decoder, {
       readSegmentation: async () => {
@@ -582,7 +631,7 @@ describe('DicomVolumeImage segmentation', () => {
       },
     });
 
-    image.setSegmentation([segInstance()]);
+    image.setSegmentation(segInstance());
     const thumbnail = image.getThumbnail();
     image.startLoad();
 

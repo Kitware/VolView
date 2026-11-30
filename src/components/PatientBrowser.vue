@@ -40,7 +40,7 @@ export default defineComponent({
           key: studyKey,
           title:
             info.StudyDescription || info.StudyDate || info.StudyInstanceUID,
-          volumeKeys: studyVolumes.get(studyKey)!.sort(),
+          volumeKeys: studyVolumes.get(studyKey)!,
         };
       });
     });

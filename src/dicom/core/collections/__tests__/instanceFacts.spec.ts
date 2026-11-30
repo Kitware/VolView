@@ -43,7 +43,6 @@ describe('instance facts', () => {
       sopInstanceUid: '1.2.3.4',
       seriesInstanceUid: '1.2.3',
       seriesNumber: '1',
-      sequenceName: null,
       sliceThickness: '1',
       seriesDate: '20240101',
       rows: '4',
@@ -55,35 +54,11 @@ describe('instance facts', () => {
       projectedPosition: 30,
       pixelSpacing: [0.5, 0.75],
       instanceNumber: 5,
-      acquisitionNumber: null,
-      temporalPositionIdentifier: null,
-      echoNumbers: null,
-      diffusionBValue: null,
     });
   });
 
   it('reads an instance with no tags at all as entirely unknown', () => {
-    expect(factsOf([])).toEqual({
-      sopInstanceUid: null,
-      seriesInstanceUid: null,
-      seriesNumber: null,
-      sequenceName: null,
-      sliceThickness: null,
-      seriesDate: null,
-      rows: null,
-      columns: null,
-      samplesPerPixel: null,
-      numberOfFrames: '1',
-      orientation: null,
-      position: null,
-      projectedPosition: null,
-      pixelSpacing: null,
-      instanceNumber: null,
-      acquisitionNumber: null,
-      temporalPositionIdentifier: null,
-      echoNumbers: null,
-      diffusionBValue: null,
-    });
+    expect(factsOf([])).toEqual({ numberOfFrames: '1' });
   });
 
   it.each([
@@ -92,8 +67,8 @@ describe('instance facts', () => {
   ] as const)(
     'reads a zero length %s as absent, not as an empty string',
     (_name, tag, fact) => {
-      expect(factsOf(metadata({ [tag]: '' }))[fact]).toBeNull();
-      expect(factsOf(metadata({ [tag]: '  ' }))[fact]).toBeNull();
+      expect(factsOf(metadata({ [tag]: '' }))[fact]).toBeUndefined();
+      expect(factsOf(metadata({ [tag]: '  ' }))[fact]).toBeUndefined();
     }
   );
 
@@ -143,8 +118,8 @@ describe('instance facts', () => {
     ],
   ])('reads an orientation with %s as unknown', (_case, entries) => {
     const facts = factsOf(entries);
-    expect(facts.orientation).toBeNull();
-    expect(facts.projectedPosition).toBeNull();
+    expect(facts.orientation).toBeUndefined();
+    expect(facts.projectedPosition).toBeUndefined();
   });
 
   it.each([
@@ -156,8 +131,8 @@ describe('instance facts', () => {
     ],
   ])('reads a position with %s as unknown', (_case, entries) => {
     const facts = factsOf(entries);
-    expect(facts.position).toBeNull();
-    expect(facts.projectedPosition).toBeNull();
+    expect(facts.position).toBeUndefined();
+    expect(facts.projectedPosition).toBeUndefined();
   });
 
   it.each([
@@ -166,21 +141,60 @@ describe('instance facts', () => {
     ['a whitespace component', '1\\ \\3'],
   ])('reads a position with %s as unknown, not as a zero', (_case, value) => {
     const facts = factsOf(metadata({ [Tags.ImagePositionPatient]: value }));
-    expect(facts.position).toBeNull();
-    expect(facts.projectedPosition).toBeNull();
+    expect(facts.position).toBeUndefined();
+    expect(facts.projectedPosition).toBeUndefined();
   });
 
   it.each([
     ['an all zero basis', '0\\0\\0\\0\\0\\0'],
     ['a zero length row', '0\\0\\0\\0\\1\\0'],
     ['a row and column that are the same axis', '1\\0\\0\\1\\0\\0'],
-    ['a row and column 45 degrees apart', '1\\0\\0\\0.7071\\0.7071\\0'],
+    ['a row and column that are opposite axes', '0\\1\\0\\0\\-2\\0'],
     ['a blank cosine', '1\\0\\0\\0\\\\0'],
   ])('reads %s as no orientation at all', (_case, value) => {
     const facts = factsOf(metadata({ [Tags.ImageOrientationPatient]: value }));
-    expect(facts.orientation).toBeNull();
-    expect(facts.projectedPosition).toBeNull();
+    expect(facts.orientation).toBeUndefined();
+    expect(facts.projectedPosition).toBeUndefined();
   });
+
+  it.each([
+    ['45 degrees apart', [1, 0, 0, 0.7071, 0.7071, 0]],
+    ['printed to two decimals', [0.94, 0.34, 0, -0.12, 0.34, -0.93]],
+  ])(
+    'squares a row and column %s to the row, keeping their normal',
+    (_case, cosines) => {
+      const facts = factsOf(
+        metadata({ [Tags.ImageOrientationPatient]: cosines.join('\\') })
+      );
+      const unit = (axis: number[]) =>
+        axis.map((value) => value / Math.hypot(...axis));
+      const [row, column] = [cosines.slice(0, 3), cosines.slice(3)];
+      const normal = unit([
+        row[1] * column[2] - row[2] * column[1],
+        row[2] * column[0] - row[0] * column[2],
+        row[0] * column[1] - row[1] * column[0],
+      ]);
+      const [squaredRow, squaredColumn] = [
+        facts.orientation!.slice(0, 3),
+        facts.orientation!.slice(3),
+      ];
+
+      unit(row).forEach((cosine, index) =>
+        expect(squaredRow[index]).toBeCloseTo(cosine, 12)
+      );
+      expect(Math.hypot(...squaredColumn)).toBeCloseTo(1, 12);
+      expect(
+        squaredColumn.reduce(
+          (sum, cosine, index) => sum + cosine * squaredRow[index],
+          0
+        )
+      ).toBeCloseTo(0, 12);
+      expect(facts.projectedPosition).toBeCloseTo(
+        normal[0] * 10 + normal[1] * 20 + normal[2] * 30,
+        10
+      );
+    }
+  );
 
   // A DS value carries a printed decimal, so exact unit length is not on offer.
   it('normalizes cosines that are within the tolerance of unit length', () => {
@@ -190,7 +204,7 @@ describe('instance facts', () => {
       })
     );
 
-    expect(facts.orientation).not.toBeNull();
+    expect(facts.orientation).not.toBeUndefined();
     expect(facts.orientation![0]).toBeCloseTo(1, 12);
     expect(facts.orientation![4]).toBeCloseTo(1, 12);
     expect(facts.projectedPosition).toBeCloseTo(30, 12);
@@ -213,7 +227,7 @@ describe('instance facts', () => {
   ])('rescales %s to unit axes', (_case, value, expected) => {
     const facts = factsOf(metadata({ [Tags.ImageOrientationPatient]: value }));
 
-    expect(facts.orientation).not.toBeNull();
+    expect(facts.orientation).not.toBeUndefined();
     facts.orientation!.forEach((cosine, index) =>
       expect(cosine).toBeCloseTo(expected[index], 3)
     );
@@ -227,8 +241,25 @@ describe('instance facts', () => {
       })
     );
 
-    expect(facts.orientation).not.toBeNull();
+    expect(facts.orientation).not.toBeUndefined();
     expect(facts.projectedPosition).toBeCloseTo(30, 3);
+  });
+
+  // Loaded grids are checked against the declared unit axes.
+  it('keeps a column within the tolerance of square as declared', () => {
+    const column = [-0.4999, 0.866, 0];
+    const facts = factsOf(
+      metadata({
+        [Tags.ImageOrientationPatient]: `0.866\\0.5\\0\\${column.join('\\')}`,
+      })
+    );
+
+    const length = Math.hypot(...column);
+    facts
+      .orientation!.slice(3)
+      .forEach((cosine, index) =>
+        expect(cosine).toBeCloseTo(column[index] / length, 12)
+      );
   });
 
   it('projects the position onto the slice normal, not onto z', () => {
@@ -255,7 +286,7 @@ describe('instance facts', () => {
     ['a negative value', metadata({ [Tags.PixelSpacing]: '-1\\0.5' })],
     ['a blank value', metadata({ [Tags.PixelSpacing]: '\\0.5' })],
   ])('reads a pixel spacing with %s as unknown', (_case, entries) => {
-    expect(factsOf(entries).pixelSpacing).toBeNull();
+    expect(factsOf(entries).pixelSpacing).toBeUndefined();
   });
 
   it.each([
@@ -273,7 +304,7 @@ describe('instance facts', () => {
     ['an empty value', metadata({ [INSTANCE_NUMBER_TAG]: ' ' })],
     ['a non numeric value', metadata({ [INSTANCE_NUMBER_TAG]: 'first' })],
   ])('reads an instance number with %s as unknown', (_case, entries) => {
-    expect(factsOf(entries).instanceNumber).toBeNull();
+    expect(factsOf(entries).instanceNumber).toBeUndefined();
   });
 });
 

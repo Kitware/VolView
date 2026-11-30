@@ -1,20 +1,20 @@
 import type { DicomRuntime } from '../runtime/createDicomRuntime';
+import { groupBy } from '../collections/groupBy';
 import { getDatasetTag } from '../metadata/datasetAccess';
 import { Tags } from '../metadata/dicomTags';
-import { abortError, linkedController } from '../utils';
+import { abortError, linkedController, nextTask } from '../utils';
 import { readBytes } from '../source/byteSource';
 import { planDecode, type DecoderTable } from '../pixels/decoderTable';
 import type { DecodedPixels, DecodeUnit } from '../pixels/pixelDecoder';
 import { getPixelFormat, type VolumeBufferConstructor } from './pixelFormat';
 import {
   componentRanges,
-  memberLoaded,
-  memberSlices,
+  memberSpan,
   sliceLength,
   type Volume,
 } from './allocateVolume';
 import { assertSamplesRepresentable, assertUnitFits } from './pixelValidation';
-import { pickNextSlot } from './slotOrder';
+import { createLoadQueue } from './slotOrder';
 
 /** [xMin, xMax, yMin, yMax, zMin, zMax], inclusive, as vtk.js extents are. */
 export type Extent = [number, number, number, number, number, number];
@@ -35,39 +35,46 @@ export type LoadVolumeOptions = {
   signal: AbortSignal;
   /** Read before every read and decode; defaults to the middle slice. */
   focus?: () => number;
+  /** Milliseconds, for pacing decodes; defaults to performance.now. */
+  now?: () => number;
 };
 
-/** A planned unit placed in the volume; `slot` is its first slice. */
-type Unit = DecodeUnit &
-  Readonly<{ member: number; slices: readonly number[]; slot: number }>;
+/** How long decodes may run in one task before the page gets a turn. */
+const DECODE_TURN_MS = 30;
+
+/** A planned unit placed in the volume: its frames fill slices from `slot`. */
+type Unit = DecodeUnit & Readonly<{ member: number; slot: number }>;
 
 const ensureError = (error: unknown) =>
   error instanceof Error ? error : new Error(String(error));
 
-// Reduced rather than spread: a lone instance can have more slices than a call takes arguments.
+// Reduced rather than spread: a batch can hold more units than a call takes arguments.
 const lowest = (values: readonly number[]) =>
   values.reduce((low, value) => Math.min(low, value), Infinity);
 const highest = (values: readonly number[]) =>
   values.reduce((high, value) => Math.max(high, value), -Infinity);
 
-const sliceExtent = (volume: Volume, slices: readonly number[]): Extent => [
+const sliceExtent = (volume: Volume, first: number, last: number): Extent => [
   0,
   volume.dimensions[0] - 1,
   0,
   volume.dimensions[1] - 1,
-  lowest(slices),
-  highest(slices),
+  first,
+  last,
 ];
 
 const failure = (
   volume: Volume,
-  slices: readonly number[],
+  first: number,
+  last: number,
   error: unknown
 ): VolumeUpdate => ({
-  slot: lowest(slices),
-  extent: sliceExtent(volume, slices),
+  slot: first,
+  extent: sliceExtent(volume, first, last),
   error: ensureError(error),
 });
+
+const lastSlice = (unit: Unit) => unit.slot + unit.frames - 1;
 
 const memberName = (volume: Volume, member: number) => {
   const sop = getDatasetTag(
@@ -77,12 +84,23 @@ const memberName = (volume: Volume, member: number) => {
   return `File ${sop ?? 'without SOP Instance UID'} (member ${member})`;
 };
 
-const unitName = (volume: Volume, unit: Unit) => {
-  const name = memberName(volume, unit.member);
-  return unit.frames === memberSlices(volume, unit.member).length
-    ? name
-    : `${name}, frame ${unit.firstFrame}`;
+/** The member, or the run of its frames numbered from 1 as DICOM does, a message is about. */
+const framesName = (
+  volume: Volume,
+  member: number,
+  firstFrame: number,
+  frames: number
+) => {
+  const name = memberName(volume, member);
+  const { first, end } = memberSpan(volume, member);
+  if (frames === end - first) return name;
+  return frames === 1
+    ? `${name}, frame ${firstFrame + 1}`
+    : `${name}, frames ${firstFrame + 1} to ${firstFrame + frames}`;
 };
+
+const unitName = (volume: Volume, unit: Unit) =>
+  framesName(volume, unit.member, unit.firstFrame, unit.frames);
 
 /** A Float32 volume holds rounded values, so the range it reports is rounded too. */
 const storedRange = (
@@ -109,16 +127,33 @@ const unitFailure = (
   return new Error(`${where} could not be ${stage}: ${detail}`, { cause });
 };
 
-/** Validates decoded pixels and writes them into the buffer. */
+/** The lowest and highest sample of frame `frame` of `data`, every component together. */
+const frameRange = (data: ArrayLike<number>, frame: number, length: number) => {
+  let min = Infinity;
+  let max = -Infinity;
+  for (let index = frame * length; index < (frame + 1) * length; index += 1) {
+    const value = data[index];
+    if (value < min) min = value;
+    if (value > max) max = value;
+  }
+  return { min, max };
+};
+
+/**
+ * Validates decoded pixels and writes them into the buffer. A unit cut short
+ * decodes fewer frames than it covers, and the rest fail.
+ */
 function write(volume: Volume, unit: Unit, pixels: DecodedPixels) {
-  const where = unitName(volume, unit);
-  const { data, size, components } = pixels;
+  const { data, size, components, missing } = pixels;
+  const frames =
+    missing !== undefined && size[2] < unit.frames ? size[2] : unit.frames;
+  const where = framesName(volume, unit.member, unit.firstFrame, frames);
   assertUnitFits(
     { size, components, samples: data.length },
     {
       dims: volume.dimensions,
       components: volume.components,
-      frames: unit.frames,
+      frames,
       multiFile: volume.members.length > 1,
     },
     where
@@ -134,23 +169,43 @@ function write(volume: Volume, unit: Unit, pixels: DecodedPixels) {
     volume.data,
     {
       where,
-      rescales: () =>
-        Array.from({ length: unit.frames }, (_, index) =>
-          getPixelFormat(dataset, unit.firstFrame + index)
-        ),
+      frames: () =>
+        Array.from({ length: frames }, (_, index) => ({
+          range: frameRange(data, index, sliceLength(volume)),
+          rescale: getPixelFormat(dataset, unit.firstFrame + index),
+        })),
     }
   );
   volume.data.set(data, sliceLength(volume) * unit.slot);
-  return {
+  const loaded: VolumeUpdate = {
     slot: unit.slot,
-    extent: sliceExtent(volume, unit.slices),
+    extent: sliceExtent(volume, unit.slot, unit.slot + frames - 1),
     range: storedRange(volume, range),
   };
+  if (frames === unit.frames) return [loaded];
+  const lost = framesName(
+    volume,
+    unit.member,
+    unit.firstFrame + frames,
+    unit.frames - frames
+  );
+  return [
+    loaded,
+    failure(
+      volume,
+      unit.slot + frames,
+      lastSlice(unit),
+      unitFailure(lost, 'decoded', missing)
+    ),
+  ];
 }
+
+const unloaded = (volume: Volume, first: number, end: number) =>
+  volume.loaded.subarray(first, end).includes(0);
 
 function planMember(volume: Volume, member: number, decoders: DecoderTable) {
   const instance = volume.members[member];
-  const slices = memberSlices(volume, member);
+  const { first } = memberSpan(volume, member);
   const target = volume.data.constructor as VolumeBufferConstructor;
   const planned = planDecode(decoders, instance, target);
   if ('error' in planned)
@@ -158,29 +213,25 @@ function planMember(volume: Volume, member: number, decoders: DecoderTable) {
       `${memberName(volume, member)} cannot be decoded: ${planned.error.message}`,
       { cause: planned.error }
     );
-  return planned.units.map((unit): Unit => {
-    const covered = slices.slice(
-      unit.firstFrame,
-      unit.firstFrame + unit.frames
-    );
-    return { ...unit, member, slices: covered, slot: covered[0] };
-  });
+  return planned.units.map(
+    (unit): Unit => ({ ...unit, member, slot: first + unit.firstFrame })
+  );
 }
 
-/** Units still to load, and failures known from headers alone. */
+/** Units still to load, in slice order, and failures known from headers alone. */
 function planUnits(volume: Volume, decoders: DecoderTable) {
   const units: Unit[] = [];
   const failures: VolumeUpdate[] = [];
   volume.members.forEach((_, member) => {
-    if (memberLoaded(volume, member)) return;
+    const { first, end } = memberSpan(volume, member);
+    if (!unloaded(volume, first, end)) return;
     try {
-      units.push(
-        ...planMember(volume, member, decoders).filter((unit) =>
-          unit.slices.some((slice) => !volume.loaded[slice])
-        )
-      );
+      planMember(volume, member, decoders).forEach((unit) => {
+        if (unloaded(volume, unit.slot, unit.slot + unit.frames))
+          units.push(unit);
+      });
     } catch (error) {
-      failures.push(failure(volume, memberSlices(volume, member), error));
+      failures.push(failure(volume, first, end - 1, error));
     }
   });
   return { units, failures };
@@ -201,7 +252,23 @@ type Loader = {
   runtime: LoadVolumeOptions['runtime'];
   stopped: AbortSignal;
   focus: () => number;
+  now: () => number;
 };
+
+// A batch leaves out units already read, so it fails as runs of adjacent units.
+const adjacentRuns = (batch: Unit[]) =>
+  batch.reduce<Unit[][]>((runs, unit) => {
+    const run = runs.at(-1);
+    const last = run?.at(-1);
+    if (
+      run !== undefined &&
+      last !== undefined &&
+      lastSlice(last) + 1 === unit.slot
+    )
+      run.push(unit);
+    else runs.push([unit]);
+    return runs;
+  }, []);
 
 /**
  * Starts reads and decodes whenever one settles: decodes first, up to the
@@ -209,12 +276,19 @@ type Loader = {
  * being read or wait to decode. A decoded unit is written at once, so decoding
  * never waits for the consumer.
  */
-function createLoader({ volume, runtime, stopped, focus }: Loader) {
+function createLoader({ volume, runtime, stopped, focus, now }: Loader) {
   const { units, failures } = planUnits(volume, runtime.decoders);
-  const waiting = new Map(units.map((unit) => [unit.slot, unit]));
-  const ready = new Map<number, { unit: Unit; bytes: Uint8Array }>();
-  /** Members whose source has not yet shown it honors ranges. */
-  const probing = new Set<number>();
+  const byMember = groupBy(
+    units.map((_, index) => index),
+    (index) => units[index].member
+  );
+  const unitsOf = (member: number) => byMember.get(member) ?? [];
+  const waiting = createLoadQueue(units);
+  units.forEach((_, index) => waiting.add(index));
+  const ready = createLoadQueue(units);
+  const readBytesOf = new Map<number, Uint8Array>();
+  /** Units held back while their member's first read shows whether it honors ranges. */
+  const held = new Map<number, number[]>();
   const updates = [...failures];
   let reading = 0;
   let decoding = 0;
@@ -235,32 +309,38 @@ function createLoader({ volume, runtime, stopped, focus }: Loader) {
     notify();
   };
   const failed = (lost: Unit[], error: unknown) =>
-    failure(
-      volume,
-      lost.flatMap((unit) => unit.slices),
-      error
-    );
-  const next = (slots: Iterable<number>) => pickNextSlot(slots, focus());
+    failure(volume, lost[0].slot, lastSlice(lost[lost.length - 1]), error);
   const sourceOf = (unit: Unit) => volume.members[unit.member].source;
   const rangeSupport = (unit: Unit) =>
     sourceOf(unit).rangeSupport?.() ?? 'honored';
 
   // A server that ignores Range would resend the file for every unit, so the
   // remaining ranged units of that member come from one read.
-  const batchOf = (unit: Unit) =>
-    unit.range?.end !== undefined && rangeSupport(unit) === 'ignored'
-      ? [...waiting.values()].filter(
+  const batchOf = (index: number) => {
+    const unit = units[index];
+    return unit.range?.end !== undefined && rangeSupport(unit) === 'ignored'
+      ? unitsOf(unit.member).filter(
           (other) =>
-            other.member === unit.member && other.range?.end !== undefined
+            other === index ||
+            (waiting.has(other) && units[other].range?.end !== undefined)
         )
-      : [unit];
+      : [index];
+  };
+
+  const holdBack = (member: number) => {
+    const others = unitsOf(member).filter((index) => waiting.has(index));
+    others.forEach(waiting.remove);
+    held.set(member, others);
+  };
+  const release = (member: number) => {
+    held.get(member)?.forEach(waiting.add);
+    held.delete(member);
+  };
 
   const readUnits = async (batch: Unit[]) => {
     const [first] = batch;
     if (batch.length === 1)
-      return [
-        await readBytes(sourceOf(first), stopped, first.range ?? undefined),
-      ];
+      return [await readBytes(sourceOf(first), stopped, first.range)];
     const start = lowest(batch.map((unit) => unit.range!.start));
     const end = highest(batch.map((unit) => unit.range!.end!));
     const bytes = await readBytes(sourceOf(first), stopped, { start, end });
@@ -269,84 +349,97 @@ function createLoader({ volume, runtime, stopped, focus }: Loader) {
     );
   };
 
-  const startRead = (unit: Unit) => {
-    const batch = batchOf(unit);
-    batch.forEach((each) => waiting.delete(each.slot));
+  const startRead = (index: number) => {
+    const unit = units[index];
+    const batch = batchOf(index);
+    batch.forEach(waiting.remove);
     const probe =
-      unit.range !== null &&
+      unit.range !== undefined &&
       rangeSupport(unit) === 'unknown' &&
-      [...waiting.values()].some((other) => other.member === unit.member);
-    if (probe) probing.add(unit.member);
+      unitsOf(unit.member).some((other) => waiting.has(other));
+    if (probe) holdBack(unit.member);
     reading += 1;
-    readUnits(batch)
+    readUnits(batch.map((each) => units[each]))
       .then(
         (bytes) =>
-          batch.forEach((each, index) =>
-            ready.set(each.slot, { unit: each, bytes: bytes[index] })
-          ),
+          batch.forEach((each, position) => {
+            readBytesOf.set(each, bytes[position]);
+            ready.add(each);
+          }),
         (error) => {
           const where =
             batch.length > 1
               ? memberName(volume, unit.member)
               : unitName(volume, unit);
-          settle(failed(batch, unitFailure(where, 'read', error)));
+          const cause = unitFailure(where, 'read', error);
+          adjacentRuns(batch.map((each) => units[each])).forEach((run) =>
+            settle(failed(run, cause))
+          );
         }
       )
       .finally(() => {
-        if (probe) probing.delete(unit.member);
+        if (probe) release(unit.member);
         reading -= 1;
         pump();
       });
   };
 
-  const written = (unit: Unit, pixels: DecodedPixels): VolumeUpdate => {
+  const written = (unit: Unit, pixels: DecodedPixels) => {
     try {
       return write(volume, unit, pixels);
     } catch (error) {
-      return failed([unit], error);
+      return [failed([unit], error)];
     }
   };
 
-  const startDecode = (slot: number) => {
-    const { unit, bytes } = ready.get(slot)!;
-    ready.delete(slot);
+  // Synchronous decodes settle in microtasks, so without a pause every unit
+  // one read made ready would decode in a single task.
+  let turnStart = now();
+  const turn = () =>
+    now() - turnStart < DECODE_TURN_MS
+      ? undefined
+      : nextTask().then(() => {
+          turnStart = now();
+        });
+
+  const startDecode = (index: number) => {
+    const unit = units[index];
+    const bytes = readBytesOf.get(index)!;
+    readBytesOf.delete(index);
     decoding += 1;
     Promise.resolve()
+      .then(turn)
       .then(() => {
         stopped.throwIfAborted();
         return unit.decode(bytes, stopped);
       })
       .then(
-        (pixels) => (stopped.aborted ? undefined : written(unit, pixels)),
-        (error) =>
-          failed([unit], unitFailure(unitName(volume, unit), 'decoded', error))
+        (pixels) => (stopped.aborted ? [] : written(unit, pixels)),
+        (error) => [
+          failed([unit], unitFailure(unitName(volume, unit), 'decoded', error)),
+        ]
       )
-      .then((update) => {
+      .then((settled) => {
         decoding -= 1;
-        if (update) settle(update);
+        settled.forEach(settle);
         pump();
       });
   };
 
-  const claimable = () =>
-    [...waiting.values()]
-      .filter((unit) => !probing.has(unit.member))
-      .map((unit) => unit.slot);
-
   const nextDecode = () =>
     !stopped.aborted && decoding < runtime.decodeConcurrency
-      ? next(ready.keys())
+      ? ready.take(focus())
       : undefined;
   const nextRead = () =>
     !stopped.aborted && reading + ready.size < runtime.readConcurrency
-      ? next(claimable())
+      ? waiting.take(focus())
       : undefined;
 
   function pump() {
-    for (let slot = nextDecode(); slot !== undefined; slot = nextDecode())
-      startDecode(slot);
-    for (let slot = nextRead(); slot !== undefined; slot = nextRead())
-      startRead(waiting.get(slot)!);
+    for (let index = nextDecode(); index !== undefined; index = nextDecode())
+      startDecode(index);
+    for (let index = nextRead(); index !== undefined; index = nextRead())
+      startRead(index);
     notify();
   }
 
@@ -367,11 +460,16 @@ function createLoader({ volume, runtime, stopped, focus }: Loader) {
  */
 export async function* loadVolume(
   volume: Volume,
-  { runtime, signal, focus = () => middleSlot(volume) }: LoadVolumeOptions
+  {
+    runtime,
+    signal,
+    focus = () => middleSlot(volume),
+    now = () => performance.now(),
+  }: LoadVolumeOptions
 ) {
   const { controller, release } = linkedController(signal, runtime.signal);
   const stopped = controller.signal;
-  const loader = createLoader({ volume, runtime, stopped, focus });
+  const loader = createLoader({ volume, runtime, stopped, focus, now });
   loader.start();
   try {
     for (;;) {

@@ -8,6 +8,7 @@ import { allocateVolume, type Volume } from '../allocateVolume';
 import { loadVolume } from '../loadVolume';
 import { decodingWith, plannedUpdate } from '@/tests/dicomVolumeFixtures';
 import {
+  concatenation,
   ctShared,
   enhanced,
   groups,
@@ -225,6 +226,32 @@ describe('enhanced volume Functional Groups', () => {
   );
 });
 
+describe('concatenated enhanced frames', () => {
+  it.each([
+    [
+      [
+        [10, 13],
+        [16, 19, 22],
+      ],
+    ],
+    [
+      [
+        [22, 19],
+        [16, 13, 10],
+      ],
+    ],
+  ])('places the frames of parts %j at their patient positions', (zs) => {
+    const parts = concatenation(zs).map((part) => instanceFor(part));
+    const volume = allocateVolume(plannedUpdate([...parts].reverse()));
+
+    expect(volume.dimensions).toEqual([2, 2, 5]);
+    expect(volume.spacing[2]).toBe(3);
+    zs.flat().forEach((z, index) =>
+      expect(indexToWorld(volume, [0, 0, index])[2]).toBe(z)
+    );
+  });
+});
+
 function nmMetadata(overrides: Record<string, string> = {}) {
   const metadata = tags({
     '00080016': '1.2.840.10008.5.1.4.1.1.20',
@@ -317,37 +344,49 @@ describe('reconstructed NM spatial volumes', () => {
     expect(volume.direction).toEqual([1, 0, 0, 0, 1, 0, 0, 0, 1]);
   });
 
-  it('rejects a gated acquisition instead of treating time slots as additional slices', () => {
-    const metadata = nmMetadata({
-      '00080008': 'ORIGINAL\\PRIMARY\\RECON GATED TOMO\\EMISSION',
-      '00280008': '264',
-      '00540081': '33',
-      '00540071': '8',
-    });
-    expect(() => allocate(metadata)).toThrow(
-      'Unsupported NM volume with multiple spatial/time dimensions'
-    );
-  });
+  const stackWarning = (reason: string) => [
+    'NM frames shown as a stack',
+    `${reason}. Frames are stacked in file order without detector placement.`,
+  ];
+  const DIMENSIONS =
+    'Unsupported NM volume with multiple spatial/time dimensions';
+  const SLICE_INDICES =
+    'Unsupported NM volume with unordered or missing slice indices';
+  const DETECTORS = 'Unsupported NM volume with multiple or missing detectors';
 
-  it.each(['1\\3\\2', '1\\2\\2', '1\\2'])(
-    'rejects nonsequential NM frame ordering %s',
-    (indices) => {
-      expect(() => allocate(nmMetadata({ '00540080': indices }))).toThrow(
-        'slice indices'
-      );
+  it.each([
+    [
+      'a gated acquisition',
+      {
+        '00080008': 'ORIGINAL\\PRIMARY\\RECON GATED TOMO\\EMISSION',
+        '00280008': '264',
+        '00540081': '33',
+        '00540071': '8',
+      },
+      264,
+      DIMENSIONS,
+    ],
+    [
+      'nonsequential frame ordering',
+      { '00540080': '1\\3\\2' },
+      3,
+      SLICE_INDICES,
+    ],
+    ['a repeated frame index', { '00540080': '1\\2\\2' }, 3, SLICE_INDICES],
+    ['a short slice vector', { '00540080': '1\\2' }, 3, SLICE_INDICES],
+    ['hidden nonspatial indices', { '00540070': '1\\1\\2' }, 3, DIMENSIONS],
+    ['multiple detectors', { '00540021': '2' }, 3, DETECTORS],
+  ])(
+    'stacks the frames of %s in file order with a warning',
+    (_case, overrides, frames, reason) => {
+      const volume = allocate(nmMetadata(overrides));
+      expect(volume.dimensions).toEqual([2, 2, frames]);
+      expect(volume.origin).toEqual([0, 0, 0]);
+      expect(volume.warnings).toContainEqual(stackWarning(reason));
     }
   );
 
-  it('rejects hidden nonspatial indices even when the frame count matches the slice count', () => {
-    expect(() => allocate(nmMetadata({ '00540070': '1\\1\\2' }))).toThrow(
-      'multiple spatial/time dimensions'
-    );
-  });
-
-  it('does not infer a spatial volume from multiple detectors or unrelated nested coordinates', () => {
-    expect(() => allocate(nmMetadata({ '00540021': '2' }))).toThrow(
-      'detectors'
-    );
+  it('does not place NM frames by unrelated nested coordinates', () => {
     const metadata = nmMetadata();
     metadata.elements = metadata.elements.filter(
       (element) => element.tag !== '00540022'
@@ -360,13 +399,23 @@ describe('reconstructed NM spatial volumes', () => {
         }),
       ])
     );
-    expect(readGeometryFacts(metadata).position).toBeNull();
-    expect(() => allocate(metadata)).toThrow('detectors');
+    expect(readGeometryFacts(metadata).position).toBeUndefined();
+    const volume = allocate(metadata);
+    expect(volume.origin).toEqual([0, 0, 0]);
+    expect(volume.warnings).toContainEqual(stackWarning(DETECTORS));
   });
-});
 
-it('reports a missing NM NumberOfSlices without claiming temporal dimensions', () => {
-  const metadata = nmMetadata();
-  metadata.elements = metadata.elements.filter((el) => el.tag !== '00540081');
-  expect(() => allocate(metadata)).toThrow('without NumberOfSlices');
+  it('stacks NM frames without NumberOfSlices with a warning', () => {
+    const metadata = nmMetadata();
+    metadata.elements = metadata.elements.filter((el) => el.tag !== '00540081');
+    const volume = allocate(metadata);
+    expect(volume.dimensions).toEqual([2, 2, 3]);
+    expect(volume.warnings).toContainEqual(
+      stackWarning('Unsupported NM volume without NumberOfSlices')
+    );
+  });
+
+  it('places a reconstructed NM volume without a stack warning', () => {
+    expect(allocate(nmMetadata()).warnings).toEqual([]);
+  });
 });

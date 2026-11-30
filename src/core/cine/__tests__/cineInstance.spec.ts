@@ -92,7 +92,7 @@ describe('isCineInstance', () => {
     expect(
       isCineInstance({ ...clip, layout: { preamble: false, fileMeta: true } })
     ).toBe(false);
-    expect(isCineInstance({ ...clip, pixelData: null })).toBe(false);
+    expect(isCineInstance({ ...clip, pixelData: undefined })).toBe(false);
   });
 });
 
@@ -159,7 +159,6 @@ describe('readCineHeader', () => {
       planarConfiguration: 0,
       photometricInterpretation: 'MONOCHROME2',
       pixelSpacing: [1.8, 0.45],
-      frameTimeMs: null,
       regions: [
         {
           physicalDeltaX: 0.5,

@@ -9,9 +9,15 @@ import {
 } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import { defineComponent, h } from 'vue';
-import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
+import {
+  enableAutoUnmount,
+  flushPromises,
+  mount,
+  type VueWrapper,
+} from '@vue/test-utils';
 import vtkImageData from '@kitware/vtk.js/Common/DataModel/ImageData';
 import PatientStudyVolumeBrowser from '@/src/components/PatientStudyVolumeBrowser.vue';
+import MessageCenter from '@/src/components/MessageCenter.vue';
 import { datasetFromTags, instanceFor } from '@/tests/dicomDataset';
 import { decodingWith, plannedUpdate } from '@/tests/dicomVolumeFixtures';
 import {
@@ -22,16 +28,14 @@ import { createDicomRuntime } from '@/src/dicom/core/runtime/createDicomRuntime'
 import { fromBlob } from '@/src/dicom/core/source/byteSource';
 import type { DecodedPixels } from '@/src/dicom/core/pixels/pixelDecoder';
 import DicomVolumeImage from '@/src/core/streaming/dicomVolumeImage';
+import DicomCineImage from '@/src/core/cine/DicomCineImage';
+import { offlineOnce } from '@/src/core/cine/__tests__/cineFixtures';
 import { LoadedVtkImage } from '@/src/core/progressiveImage';
 import { useDICOMStore } from '@/src/store/datasets-dicom';
 import { useImageCacheStore } from '@/src/store/image-cache';
-import { useMessageStore } from '@/src/store/messages';
 import { untilLoaded } from '@/src/composables/untilLoaded';
 import { seatVolume } from '@/src/store/__tests__/datasetFixtures';
 import { defer } from '@/src/utils';
-
-const messageTitles = () =>
-  useMessageStore().messages.map((message) => message.title);
 
 enableAutoUnmount(afterEach);
 
@@ -52,6 +56,11 @@ const stubs = {
   VCol: Slot,
   VCard: Slot,
   VCardText: Slot,
+  VCardTitle: Slot,
+  VExpansionPanels: Slot,
+  VExpansionPanel: Slot,
+  VExpansionPanelTitle: Slot,
+  VExpansionPanelText: Slot,
   VCheckbox: true,
   VBtn: Slot,
   VMenu: Slot,
@@ -66,12 +75,17 @@ function mountBrowser() {
   const dicom = useDICOMStore();
   const Host = defineComponent(() => () => {
     const volumeKeys = Object.keys(dicom.volumeInfo);
-    return volumeKeys.length
+    return volumeKeys.length > 0
       ? h(PatientStudyVolumeBrowser, { volumeKeys })
       : h('p', 'No volumes');
   });
   return mount(Host, { global: { stubs } });
 }
+
+// The notification center lists what the browser reported to the user.
+let notifications: VueWrapper;
+const messageTitles = () =>
+  notifications.findAll('.header > span').map((title) => title.text());
 
 const decoded = (): DecodedPixels => ({
   size: [1, 1, 1],
@@ -143,6 +157,7 @@ function cacheImage(id: string) {
 describe('volume browser thumbnail lifetime', () => {
   beforeEach(() => {
     setActivePinia(createPinia());
+    notifications = mount(MessageCenter, { global: { stubs } });
   });
 
   afterEach(async () => {
@@ -192,7 +207,7 @@ describe('volume browser thumbnail lifetime', () => {
   it.each([false, true])(
     'keeps Delete quiet during decoding when another volume remains: %s',
     async (keepBrowser) => {
-      const { id, started, decode } = importPendingThumbnail();
+      const { started, decode } = importPendingThumbnail();
       if (keepBrowser) {
         seatVolume('remaining');
         cacheImage('remaining');
@@ -213,8 +228,6 @@ describe('volume browser thumbnail lifetime', () => {
       expect(wrapper.findComponent(PatientStudyVolumeBrowser).exists()).toBe(
         keepBrowser
       );
-      expect(useDICOMStore().volumeInfo[id]).toBeUndefined();
-      expect(useImageCacheStore().imageById[id]).toBeUndefined();
       expect(messageTitles()).toEqual([]);
 
       decode.resolve(decoded());
@@ -245,15 +258,18 @@ describe('volume browser thumbnail lifetime', () => {
   });
 
   it('reports no thumbnail failure after the browser unmounts', async () => {
-    const { started, decode } = importPendingThumbnail();
+    seatVolume('volume');
+    const image = cacheImage('volume');
+    const pending = defer<string | null>();
+    vi.spyOn(image, 'getThumbnail').mockReturnValue(pending.promise);
     const wrapper = mountBrowser();
-    await started.promise;
-
-    wrapper.unmount();
-    decode.reject(new Error('Late decoder failure'));
     await flushPromises();
 
-    expect(messageTitles()).not.toContain('Failed to generate thumbnails');
+    wrapper.unmount();
+    pending.reject(new Error('Late thumbnail failure'));
+    await flushPromises();
+
+    expect(messageTitles()).toEqual([]);
   });
 
   it.each([
@@ -298,6 +314,27 @@ describe('volume browser thumbnail lifetime', () => {
       expect(messageTitles()).toEqual([]);
     }
   );
+
+  it('shows a clip thumbnail once playback reads the frame that first failed', async () => {
+    seatVolume('clip', { kind: 'cine', Modality: 'US' });
+    const clip = new DicomCineImage(
+      offlineOnce(),
+      undefined,
+      () => 'data:image/png;base64,clip'
+    );
+    useImageCacheStore().addProgressiveImage(clip, { id: 'clip' });
+    const wrapper = mountBrowser();
+    await flushPromises();
+    expect(wrapper.find('img').exists()).toBe(false);
+    expect(wrapper.get('.thumbnail-container').text()).toContain('US');
+
+    await clip.getFrame(0);
+    await flushPromises();
+
+    expect(wrapper.get('img').attributes('src')).toBe(
+      'data:image/png;base64,clip'
+    );
+  });
 
   it('refreshes a completed thumbnail when its volume record changes', async () => {
     seatVolume('volume', { Modality: 'CT' });

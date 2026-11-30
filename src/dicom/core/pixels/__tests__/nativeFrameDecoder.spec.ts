@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { nativeCapability, nativeFrameDecoder } from '../nativeFrame';
+import {
+  createNativeFrameDecoder,
+  headerRefusal,
+  nativeCapability,
+} from '../nativeFrame';
+import type { DecodeUnit } from '../pixelDecoder';
 import type { Instance } from '../../instance/readInstance';
 import {
   EXPLICIT_BE,
@@ -112,12 +117,37 @@ describe('nativeCapability', () => {
   });
 });
 
-/** What each unit the native decoder plans for `instance` decodes. */
-function decodeUnits(instance: Instance, bytes: Uint8Array) {
-  const units = nativeFrameDecoder.plan(instance, Float64Array);
+describe('headerRefusal', () => {
+  it('accepts a header every decoder could read', async () => {
+    const { instance } = await pixelInstance();
+    expect(headerRefusal(instance)).toBeUndefined();
+  });
+
+  // Codecs judge the header's bit depths too, so a compressed file is refused alike.
+  it.each(['1.2.840.10008.1.2.1', '1.2.840.10008.1.2.4.70'])(
+    'refuses Bits Stored past Bits Allocated in %s',
+    async (transferSyntaxUid) => {
+      const { instance } = await pixelInstance({ bitsStored: 20, highBit: 15 });
+      expect(headerRefusal({ ...instance, transferSyntaxUid })).toBe(
+        'its pixels cannot be decoded (Bits Stored 20)'
+      );
+    }
+  );
+});
+
+// Plans a unit per frame, so these tests decode frames apart.
+const frameByFrame = createNativeFrameDecoder({ unitBytes: 1 });
+
+/** What each unit the native decoder plans for `instance` decodes, in `order`. */
+function decodeUnits(
+  instance: Instance,
+  bytes: Uint8Array,
+  order = (units: DecodeUnit[]) => units
+) {
+  const units = frameByFrame.plan(instance, Float64Array);
   if ('declined' in units) throw new Error(units.declined);
   return Promise.all(
-    units.map(async (unit) => ({
+    order(units).map(async (unit) => ({
       unit,
       pixels: await unit.decode(
         bytes.subarray(unit.range!.start, unit.range!.end),
@@ -152,6 +182,46 @@ describe('nativeFrameDecoder', () => {
       [16, 18],
     ]);
     expect(frames.map(({ range }) => range)).toEqual([[[1, 2]], [[16, 18]]]);
+  });
+
+  // Loading decodes the focused, middle frame first.
+  const middleFirst = (units: DecodeUnit[]) =>
+    [...units].sort(
+      (a, b) => Math.abs(a.firstFrame - 1) - Math.abs(b.firstFrame - 1)
+    );
+
+  it.each([
+    [
+      'moves every frame down where no word sets a bit below the samples',
+      [0x1230, 0x0010, 0, 0, 0xfff0, 0x0020],
+      [0x123, 0x001, 0, 0, 0xfff, 0x002],
+    ],
+    [
+      'reads every frame from the low bits where the middle frame sets them',
+      [0, 0, 0x0123, 0x0ff1, 0x0010, 0x0020],
+      [0, 0, 0x123, 0xff1, 0x010, 0x020],
+    ],
+    [
+      'reads every frame from the low bits where an outer frame sets them',
+      [0x123, 0x456, 0x100, 0x200, 0x789, 0xabc],
+      [0x123, 0x456, 0x100, 0x200, 0x789, 0xabc],
+    ],
+  ])('%s', async (_name, words, samples) => {
+    const { bytes, instance } = await pixelInstance({
+      ...PAIR,
+      frames: 3,
+      bitsStored: 12,
+      highBit: 15,
+      words,
+    });
+
+    const decoded = await decodeUnits(instance, bytes, middleFirst);
+
+    expect(
+      decoded
+        .sort((a, b) => a.unit.firstFrame - b.unit.firstFrame)
+        .flatMap(({ pixels }) => Array.from(pixels.data))
+    ).toEqual(samples);
   });
 
   it.each<[string, NativePixelOptions, number[]]>([
@@ -219,6 +289,20 @@ describe('nativeFrameDecoder', () => {
       [171, 171, 171, 205, 205, 205],
     ],
     [
+      'big endian palette color whose one byte entries are paired in words',
+      {
+        transferSyntaxUid: EXPLICIT_BE,
+        bitsAllocated: 8,
+        photometric: 'PALETTE COLOR',
+        words: [0, 1],
+        extra: paletteElements(
+          [2, 0, 8],
+          [Uint8Array.of(20, 10), Uint8Array.of(21, 11), Uint8Array.of(22, 12)]
+        ),
+      },
+      [10, 11, 12, 20, 21, 22],
+    ],
+    [
       '8 bit words masked to Bits Stored',
       { bitsAllocated: 8, bitsStored: 6, words: [0xff, 0x41] },
       [0x3f, 0x01],
@@ -229,9 +313,44 @@ describe('nativeFrameDecoder', () => {
       [0x123456, 7],
     ],
     [
-      '16 bit words masked to Bits Stored, whatever High Bit says',
+      '16 bit words masked to Bits Stored where High Bit is wrong',
       { bitsStored: 12, highBit: 14, words: [0xf123, 0x7fff] },
       [0x123, 0xfff],
+    ],
+    [
+      '12 bit samples High Bit places at the top of 16 bit words',
+      { bitsStored: 12, highBit: 15, words: [0x1230, 0xfff0] },
+      [0x123, 0xfff],
+    ],
+    [
+      'signed samples at the top of their words',
+      {
+        bitsStored: 12,
+        highBit: 15,
+        pixelRepresentation: 1,
+        words: [0xfff0, 0x8000],
+      },
+      [-1, -2048],
+    ],
+    [
+      'big endian samples at the top of their words',
+      {
+        transferSyntaxUid: EXPLICIT_BE,
+        bitsStored: 12,
+        highBit: 15,
+        words: [0x1230, 0xfff0],
+      },
+      [0x123, 0xfff],
+    ],
+    [
+      '8 bit samples at the top of their words',
+      { bitsAllocated: 8, bitsStored: 6, highBit: 7, words: [0xfc, 0x04] },
+      [0x3f, 0x01],
+    ],
+    [
+      'samples whose High Bit is a mask, from the low bits',
+      { bitsStored: 12, highBit: 0x0fff, words: [0x1230, 0xfff0] },
+      [0x230, 0xff0],
     ],
     [
       'big endian 8 bit bytes in file order',
@@ -334,6 +453,14 @@ describe('nativeFrameDecoder', () => {
       'maps grayscale through a table of one byte an entry',
       { extra: [modalityLutElement([3, 10, 8], Uint8Array.of(100, 150, 200))] },
       [100, 100, 150, 200],
+    ],
+    [
+      'maps big endian grayscale through one byte entries paired in words',
+      {
+        transferSyntaxUid: EXPLICIT_BE,
+        extra: [modalityLutElement([4, 9, 8], Uint8Array.of(20, 10, 40, 30))],
+      },
+      [10, 20, 30, 40],
     ],
     [
       'maps through the table in place of the rescale',
@@ -540,5 +667,98 @@ describe('nativeFrameDecoder', () => {
     const [{ pixels }] = await decodeUnits(held, bytes);
 
     expect(Array.from(pixels.data)).toEqual(samples);
+  });
+});
+
+describe('nativeFrameDecoder units', () => {
+  const planned = (instance: Instance) => {
+    const units = createNativeFrameDecoder().plan(instance, Uint8Array);
+    if ('declined' in units) throw new Error(units.declined);
+    return units;
+  };
+
+  it('reads tiny frames together, at least 64 KiB of whole frames a unit', async () => {
+    const { instance } = await pixelInstance({
+      bitsAllocated: 8,
+      rows: 1,
+      columns: 1,
+      frames: 70_000,
+    });
+    const start = instance.pixelData!.valueOffset;
+
+    expect(
+      planned(instance).map(({ firstFrame, frames, range }) => ({
+        firstFrame,
+        frames,
+        range,
+      }))
+    ).toEqual([
+      {
+        firstFrame: 0,
+        frames: 65_536,
+        range: { start, end: start + 65_536 },
+      },
+      {
+        firstFrame: 65_536,
+        frames: 4464,
+        range: { start: start + 65_536, end: start + 70_000 },
+      },
+    ]);
+  });
+
+  it('plans a few hundred units for a header declaring 5e7 one-byte frames', async () => {
+    const { instance } = await pixelInstance({
+      bitsAllocated: 8,
+      rows: 1,
+      columns: 1,
+      frames: 1,
+    });
+    const declared = withNumber(instance, '00280008', 5e7);
+
+    const units = planned({
+      ...declared,
+      pixelData: { ...declared.pixelData!, length: 5e7 },
+    });
+
+    expect(units).toHaveLength(Math.ceil(5e7 / 65_536));
+    expect(units.at(-1)).toMatchObject({
+      firstFrame: (units.length - 1) * 65_536,
+      frames: 5e7 - (units.length - 1) * 65_536,
+    });
+  });
+
+  it('decodes the whole frames a cut-short read holds and says why the rest are missing', async () => {
+    const words = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+    const { bytes, instance } = await pixelInstance({
+      ...PAIR,
+      frames: 5,
+      words,
+    });
+    const [unit] = planned(instance);
+    const { start } = unit.range!;
+
+    // Three 4 byte frames and half of the fourth.
+    const pixels = await unit.decode(
+      bytes.subarray(start, start + 14),
+      new AbortController().signal
+    );
+
+    expect(Array.from(pixels.data)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(pixels.size).toEqual([2, 1, 3]);
+    expect(pixels.missing?.message).toBe(
+      'A frame needs 4 bytes of Pixel Data; 2 were read'
+    );
+  });
+
+  it('fails a unit whose read holds no whole frame', async () => {
+    const { bytes, instance } = await pixelInstance({ ...PAIR, frames: 2 });
+    const [unit] = planned(instance);
+
+    expect(() =>
+      unit.decode(
+        bytes.subarray(unit.range!.start, unit.range!.start + 3),
+        new AbortController().signal
+      )
+    ).toThrow('A frame needs 4 bytes of Pixel Data; 3 were read');
   });
 });

@@ -76,8 +76,8 @@ describe('expandSegmentedTable', () => {
       [10, 20, 30, 40, 10, 20, 30, 40],
     ],
     [
-      'an indirect segment repeating one from an offset',
-      [0, 1, 5, 0, 2, 6, 7, 2, 1, 3, 0],
+      'an indirect segment repeating one from a byte offset',
+      [0, 1, 5, 0, 2, 6, 7, 2, 1, 6, 0],
       [5, 6, 7, 6, 7],
     ],
     ['a trailing pad word', [0, 1, 7, 0], [7]],
@@ -90,6 +90,29 @@ describe('expandSegmentedTable', () => {
     ['an undefined opcode', [0, 1, 7, 3, 1, 0], /opcode 3 is not defined/],
   ])('rejects %s', (_name, data, message) => {
     expect(() => expandSegmentedTable(data)).toThrow(message);
+  });
+
+  // Each indirect segment replays every segment before it, doubling the table.
+  const replayingAll = (first: number, count: number) =>
+    Array.from({ length: count }, (_, index) => [2, first + index, 0, 0]);
+
+  it('refuses indirect segments that expand past 65536 entries', () => {
+    const ramp = [0, 1, 7, 1, 4095, 9];
+    const data = [ramp, replayingAll(2, 5)].flat(2);
+
+    expect(() => expandSegmentedTable(data)).toThrow(/65536 entries/);
+  });
+
+  it('refuses indirect segments that replay more than 65536 segments', () => {
+    const data = [[0, 0], replayingAll(1, 20)].flat(2);
+
+    expect(() => expandSegmentedTable(data)).toThrow(/65536 segments/);
+  });
+
+  it('rejects an indirect segment that replays itself', () => {
+    expect(() => expandSegmentedTable([0, 1, 5, 2, 1, 6, 0])).toThrow(
+      'A segmented palette nests indirect segments more than 64 deep'
+    );
   });
 });
 

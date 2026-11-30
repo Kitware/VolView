@@ -3,31 +3,29 @@ import { multiframeGeometry } from './multiframeGeometry';
 import type { InstanceFacts } from './planDicomCollections';
 import { Tags } from '../metadata/dicomTags';
 import type { DicomDataset } from '../metadata/dicomDataset';
-import { getFrameTag } from '../metadata/functionalGroups';
+import { getFrameTag, getFrameText } from '../metadata/functionalGroups';
 import { frameCount } from '../pixels/pixelDecoder';
 import { trimDicomPadding } from '../utils';
 
 // Dataset text keeps DICOM's own byte padding, so a value that is only
 // padding is absent rather than an empty string.
-const textOf = (metadata: DicomDataset, tag: string) => {
-  const value = trimDicomPadding(getFrameTag(metadata, tag) ?? '');
-  return value.length > 0 ? value : null;
-};
+const textOf = (metadata: DicomDataset, tag: string) =>
+  getFrameText(metadata, tag) || undefined;
 
 // Hard facts are compared for equality, so '04', '4' and '4.0' must be one
 // value. A value that is not a number keeps its own spelling.
 const numericTextOf = (metadata: DicomDataset, tag: string) => {
   const text = textOf(metadata, tag);
-  if (text === null) return null;
+  if (text === undefined) return undefined;
   const value = Number(text);
   return Number.isFinite(value) ? String(value) : text;
 };
 
 const numberOf = (metadata: DicomDataset, tag: string) => {
   const text = textOf(metadata, tag);
-  if (text === null) return null;
+  if (text === undefined) return undefined;
   const value = Number(text);
-  return Number.isFinite(value) ? value : null;
+  return Number.isFinite(value) ? value : undefined;
 };
 
 // A blank component is absent, not zero: Number('') is 0, which would turn
@@ -41,9 +39,9 @@ const vectorOf = (
   const parts = getFrameTag(metadata, tag, frameIndex)
     ?.split('\\')
     .map(trimDicomPadding);
-  if (parts?.length !== length || !parts.every(Boolean)) return null;
+  if (parts?.length !== length || !parts.every(Boolean)) return undefined;
   const values = parts.map(Number);
-  return values.every((value) => Number.isFinite(value)) ? values : null;
+  return values.every((value) => Number.isFinite(value)) ? values : undefined;
 };
 
 const cross = (left: number[], right: number[]) => [
@@ -53,45 +51,61 @@ const cross = (left: number[], right: number[]) => [
 ];
 
 /**
- * How far the row and column cosines may be from square, once each is scaled
- * to unit length, before they span no plane. GDCM allows a thousandth and
- * rescales any axis it is given, so a value printed to three decimals loads
- * as the scanner meant it while a skewed basis still does not.
+ * How far the unit row and column cosines may be from square before the skew
+ * is reported, and how near parallel before they span no plane. GDCM's own
+ * validity check allows a thousandth.
  */
 const ORTHOGONALITY_TOLERANCE = 1e-3;
 
 const magnitude = (axis: number[]) => Math.sqrt(dot(axis, axis));
 
 /**
- * The axis scaled to unit length, or null when it has no length to scale. A
+ * The axis scaled to unit length, or undefined when it has no length to scale. A
  * printed cosine is never exactly unit, so the length it was written with is
  * corrected rather than judged.
  */
 const unitize = (axis: number[]) => {
   const size = magnitude(axis);
-  return size > 0 ? axis.map((component) => component / size) : null;
+  return size > 0 ? axis.map((component) => component / size) : undefined;
 };
 
 /**
- * Row and column cosines, normalized, or null when they are not two axes
- * spanning a plane. A degenerate or skewed basis has no slice normal, so
- * nothing can be projected on it.
+ * Unit row and column cosines, with the cosine of the angle they made, or
+ * undefined when they span no plane. A column skewed past the tolerance is
+ * squared to the row, which keeps the slice normal the declared axes give, so
+ * slices still order by position along it.
  */
-const orientationOf = (metadata: DicomDataset, frameIndex: number) => {
+const squaredAxesOf = (metadata: DicomDataset, frameIndex: number) => {
   const cosines = vectorOf(
     metadata,
     Tags.ImageOrientationPatient,
     6,
     frameIndex
   );
-  if (cosines === null) return null;
+  if (cosines === undefined) return undefined;
 
   const row = unitize(cosines.slice(0, 3));
   const column = unitize(cosines.slice(3, 6));
-  if (row === null || column === null) return null;
-  if (Math.abs(dot(row, column)) > ORTHOGONALITY_TOLERANCE) return null;
+  if (row === undefined || column === undefined) return undefined;
+  const skew = dot(row, column);
+  if (Math.abs(skew) <= ORTHOGONALITY_TOLERANCE)
+    return { orientation: [...row, ...column], skew: Math.abs(skew) };
+  const square = column.map((value, index) => value - skew * row[index]);
+  const size = magnitude(square);
+  if (size < ORTHOGONALITY_TOLERANCE) return undefined;
 
-  return [...row, ...column];
+  return {
+    orientation: [...row, ...square.map((value) => value / size)],
+    skew: Math.abs(skew),
+  };
+};
+
+/** Degrees the declared row and column are off square, when past the tolerance. */
+export const orientationSkew = (metadata: DicomDataset, frameIndex = 0) => {
+  const skew = squaredAxesOf(metadata, frameIndex)?.skew ?? 0;
+  return skew > ORTHOGONALITY_TOLERANCE
+    ? (Math.asin(skew) * 180) / Math.PI
+    : undefined;
 };
 
 /**
@@ -100,27 +114,30 @@ const orientationOf = (metadata: DicomDataset, frameIndex: number) => {
  * Unit length to within the orthogonality tolerance, since the two axes are
  * unit and square to it.
  */
-export const sliceNormalOf = (orientation: number[] | null) =>
-  orientation === null
-    ? null
+export const sliceNormalOf = (orientation: number[] | undefined) =>
+  orientation === undefined
+    ? undefined
     : cross(orientation.slice(0, 3), orientation.slice(3, 6));
 
 /** Where a position sits along a slice normal, in mm. */
 export const projectOnNormal = (
-  normal: number[] | null,
-  position: number[] | null
-) => (normal === null || position === null ? null : dot(normal, position));
+  normal: number[] | undefined,
+  position: number[] | undefined
+) =>
+  normal === undefined || position === undefined
+    ? undefined
+    : dot(normal, position);
 
 // A pixel spacing of zero or less places no sample anywhere.
 const pixelSpacingOf = (metadata: DicomDataset, frameIndex: number) => {
   const raw = getFrameTag(metadata, Tags.PixelSpacing, frameIndex);
   const parts = raw?.split('\\').slice(0, 2).map(trimDicomPadding);
   const spacing =
-    parts?.length === 2 && parts.every(Boolean) ? parts.map(Number) : null;
-  return spacing !== null &&
+    parts?.length === 2 && parts.every(Boolean) ? parts.map(Number) : undefined;
+  return spacing !== undefined &&
     spacing.every((value) => Number.isFinite(value) && value > 0)
     ? spacing
-    : null;
+    : undefined;
 };
 
 /**
@@ -130,7 +147,7 @@ const pixelSpacingOf = (metadata: DicomDataset, frameIndex: number) => {
  */
 export function readGeometryFacts(metadata: DicomDataset, frameIndex = 0) {
   return {
-    orientation: orientationOf(metadata, frameIndex),
+    orientation: squaredAxesOf(metadata, frameIndex)?.orientation,
     position: vectorOf(metadata, Tags.ImagePositionPatient, 3, frameIndex),
     pixelSpacing: pixelSpacingOf(metadata, frameIndex),
   };
@@ -138,15 +155,21 @@ export function readGeometryFacts(metadata: DicomDataset, frameIndex = 0) {
 
 /** Reads planning facts and the full frame geometry from the same header. */
 export function readInstanceDetails(metadata: DicomDataset) {
-  const frames =
-    textOf(metadata, Tags.Modality) === 'SEG'
-      ? null
-      : multiframeGeometry(metadata, frameCount(metadata));
+  const segmentation = textOf(metadata, Tags.Modality) === 'SEG';
+  const frames = segmentation
+    ? undefined
+    : multiframeGeometry(metadata, frameCount(metadata));
   const { orientation, position, pixelSpacing } =
     frames ?? readGeometryFacts(metadata);
 
   const facts: InstanceFacts = {
-    ...(frames ? { frameReconstruction: frames.reconstruction } : {}),
+    ...(frames
+      ? {
+          frameReconstruction: frames.reconstruction,
+          frameOrientations: frames.frameOrientations,
+          framePositions: frames.framePositions,
+        }
+      : {}),
     sopInstanceUid: textOf(metadata, Tags.SOPInstanceUID),
     seriesInstanceUid: textOf(metadata, Tags.SeriesInstanceUID),
     seriesNumber: numericTextOf(metadata, Tags.SeriesNumber),
@@ -169,6 +192,15 @@ export function readInstanceDetails(metadata: DicomDataset) {
     ),
     echoNumbers: numericTextOf(metadata, Tags.EchoNumbers),
     diffusionBValue: numericTextOf(metadata, Tags.DiffusionBValue),
+    // A SEG object is read from one file, so its parts are never joined.
+    concatenationUid: segmentation
+      ? undefined
+      : textOf(metadata, Tags.ConcatenationUID),
+    concatenationFrameOffset: numberOf(
+      metadata,
+      Tags.ConcatenationFrameOffsetNumber
+    ),
+    ...(segmentation ? { segmentation: true as const } : {}),
   };
   return { facts, frameGeometry: frames };
 }
@@ -187,7 +219,8 @@ export function seriesKeyOf(metadata: DicomDataset) {
     textOf(metadata, Tags.StudyInstanceUID) ?? ''
   );
   // A series is identified within its study, as DICOMweb addresses it.
-  if (seriesUid !== null) return `${encodeURIComponent(seriesUid)}|${studyUid}`;
+  if (seriesUid !== undefined)
+    return `${encodeURIComponent(seriesUid)}|${studyUid}`;
 
   // Escaped, so moving a separator from one part to the other changes the key.
   return [

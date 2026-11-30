@@ -94,13 +94,24 @@ export default defineComponent({
 
     const thumbnailCache = reactive<Record<string, Thumbnail>>({});
 
+    const thumbnailSources = () =>
+      volumeKeys.value.map((key) => ({
+        key,
+        image: imageCacheStore.imageById[key],
+        info: dicomStore.volumeInfo[key],
+        status: imageCacheStore.imageStatus[key],
+      }));
+    type ThumbnailSource = ReturnType<typeof thumbnailSources>[number];
+
+    // A placeholder may stand for a failed read, so a new status asks again.
+    const isStale = (source: ThumbnailSource, previous?: ThumbnailSource) =>
+      previous?.image !== source.image ||
+      previous?.info !== source.info ||
+      (previous?.status !== source.status &&
+        thumbnailCache[dicomCacheKey(source.key)]?.kind === 'text');
+
     watch(
-      () =>
-        volumeKeys.value.map((key) => ({
-          key,
-          image: imageCacheStore.imageById[key],
-          info: dicomStore.volumeInfo[key],
-        })),
+      thumbnailSources,
       (entries, previousEntries, onCleanup) => {
         let active = true;
         onCleanup(() => {
@@ -111,13 +122,12 @@ export default defineComponent({
         );
 
         entries
-          .filter(({ key, image, info }) => {
-            const cacheKey = dicomCacheKey(key);
-            const previous = previousByKey.get(key);
-            if (previous?.image !== image || previous?.info !== info) {
+          .filter((entry) => {
+            const cacheKey = dicomCacheKey(entry.key);
+            if (isStale(entry, previousByKey.get(entry.key))) {
               delete thumbnailCache[cacheKey];
             }
-            return image && info && !(cacheKey in thumbnailCache);
+            return entry.image && entry.info && !(cacheKey in thumbnailCache);
           })
           .forEach(async ({ key, image, info }) => {
             const cacheKey = dicomCacheKey(key);
@@ -308,7 +318,13 @@ export default defineComponent({
                           v-if="volume.convertingToSegmentation"
                         />
                         <v-spacer v-else />
-                        <v-row no-gutters justify="start" align="end">
+                        <!-- A SEG's frames are segments times slices, not a depth. -->
+                        <v-row
+                          v-if="volume.info.kind !== 'segmentation'"
+                          no-gutters
+                          justify="start"
+                          align="end"
+                        >
                           <div class="mb-1 ml-1 text-caption">
                             [{{ volume.info.NumberOfSlices }}]
                           </div>

@@ -15,10 +15,10 @@ export const StopSignal = Symbol('StopSignal');
 export class CachedStreamFetcher implements Fetcher {
   private fetch: FetchFunction;
   private open = false;
-  private request: AbortController | null = null;
+  private request?: AbortController;
   private chunks: Uint8Array<ArrayBuffer>[] = [];
-  private reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
-  private pending: Promise<ReadableStreamReadResult<Uint8Array>> | null = null;
+  private reader?: ReadableStreamDefaultReader<Uint8Array>;
+  private pending?: Promise<ReadableStreamReadResult<Uint8Array>>;
 
   public contentType = '';
   public contentDisposition = '';
@@ -88,9 +88,9 @@ export class CachedStreamFetcher implements Fetcher {
 
   // A pooled fetch holds its request until the caller's signal aborts.
   private release() {
-    this.reader = null;
+    this.reader = undefined;
     this.request?.abort(StopSignal);
-    this.request = null;
+    this.request = undefined;
   }
 
   private readNext() {
@@ -108,7 +108,7 @@ export class CachedStreamFetcher implements Fetcher {
         return result;
       })
       .finally(() => {
-        this.pending = null;
+        this.pending = undefined;
       });
     return this.pending;
   }

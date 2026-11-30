@@ -105,6 +105,23 @@ describe('restore with a partially missing dataset archive', () => {
     expect(warning?.options.details).not.toMatch(/image: a\.dcm, b\.dcm\n/);
   });
 
+  it('names a dataset that loaded inside a larger volume as such, not missing', async () => {
+    await completeStateFileRestore(
+      ManifestSchema.parse(manifest),
+      [],
+      {},
+      { enclosedDatasets: { 'ds-ct': 'store-series' } }
+    );
+
+    const warning = useMessageStore().messages.find(
+      (message) => message.title === 'Some scene content could not be restored'
+    );
+    expect(warning?.options.details).toContain(
+      'image: a.dcm, b.dcm (loaded inside a larger volume'
+    );
+    expect(warning?.options.details).not.toMatch(/image: a\.dcm, b\.dcm\n/);
+  });
+
   it('names the files in a collection that failed to resolve entirely', async () => {
     await completeStateFileRestore(ManifestSchema.parse(manifest), [], {});
 

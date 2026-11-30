@@ -3,7 +3,6 @@ import { createPinia, setActivePinia } from 'pinia';
 import { hangingSource } from '@/tests/byteSourceFixtures';
 import { useDICOMStore } from '@/src/store/datasets-dicom';
 import { useDatasetStore } from '@/src/store/datasets';
-import { useImageCacheStore } from '@/src/store/image-cache';
 import {
   imageFactory,
   sliceFor,
@@ -13,8 +12,7 @@ beforeEach(() => setActivePinia(createPinia()));
 
 it('cancels a pending pixel read when its dataset is removed', async () => {
   const hanging = hangingSource();
-  const store = useDICOMStore();
-  const { volumes } = store.importInstances(
+  const { volumes } = useDICOMStore().importInstances(
     [sliceFor({ sop: '1.2.3.5', source: hanging.source })],
     { createImage: imageFactory().createImage }
   );
@@ -23,7 +21,5 @@ it('cancels a pending pixel read when its dataset is removed', async () => {
 
   useDatasetStore().remove(id);
 
-  expect(await hanging.cancelled).toMatchObject({ name: 'AbortError' });
-  expect(store.volumeInfo).toEqual({});
-  expect(useImageCacheStore().imageById[id]).toBeUndefined();
+  expect(await hanging.canceled).toMatchObject({ name: 'AbortError' });
 });

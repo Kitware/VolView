@@ -10,10 +10,10 @@ import {
   loadVolume,
   middleSlot,
   type Extent,
+  type LoadVolumeOptions,
   type VolumeUpdate,
 } from '@/src/dicom/core/volume/loadVolume';
 import { readBytes } from '@/src/dicom/core/source/byteSource';
-import type { DicomRuntime } from '@/src/dicom/core/runtime/createDicomRuntime';
 import type { Instance } from '@/src/dicom/core/instance/readInstance';
 import type { Volume } from '@/src/dicom/core/volume/allocateVolume';
 import {
@@ -51,42 +51,55 @@ type SegmentationResult = {
 };
 
 export type DicomVolumeImageInit = {
-  runtime?: Pick<
-    DicomRuntime,
-    'decoders' | 'decodeConcurrency' | 'readConcurrency' | 'signal'
-  >;
-  readSegmentation?: (file: File) => Promise<SegmentationResult>;
+  runtime?: LoadVolumeOptions['runtime'];
+  readSegmentation?: (bytes: Uint8Array) => Promise<SegmentationResult>;
   encodeThumbnail?: (slice: ThumbnailSlice) => string;
   /** The slice the user is looking at, loaded first; undefined for the middle. */
   focus?: () => number | undefined;
 };
 
 type Content =
-  | { kind: 'volume'; volume: Volume; failed: Set<number> }
+  | {
+      kind: 'volume';
+      volume: Volume;
+      /** 1 where the current load failed a slice, indexed by slice. */
+      failed: Uint8Array;
+      /** No slice before it is unsettled. */
+      settledBelow: number;
+    }
   | {
       kind: 'segmentation';
-      instances: readonly Instance[];
+      instance: Instance;
       loaded: boolean;
       /** The last load failed, so no thumbnail is coming. */
       failed: boolean;
     };
 
-const readSegmentationFile = async (file: File) => {
-  const result = await readDicomSegmentation(file);
+const readSegmentationBytes = async (bytes: Uint8Array) => {
+  const result = await readDicomSegmentation(bytes);
   return {
     image: convertItkToVtkImage(result.segImage),
     metadata: result.metaInfo,
   };
 };
 
-/** `failed` holds slices, so a frame that failed settles on its own. */
-function volumeSettled({ volume, failed }: Content & { kind: 'volume' }) {
-  return volume.loaded.every(
-    (isLoaded, slice) => isLoaded === 1 || failed.has(slice)
-  );
+/**
+ * Whether every slice loaded or failed. Within one load neither mark is
+ * cleared, so the scan resumes where it last stopped.
+ */
+function volumeSettled(content: Content & { kind: 'volume' }) {
+  const { volume, failed } = content;
+  let slice = content.settledBelow;
+  while (
+    slice < failed.length &&
+    (volume.loaded[slice] === 1 || failed[slice] === 1)
+  )
+    slice += 1;
+  content.settledBelow = slice;
+  return slice === failed.length;
 }
 
-const contentComplete = (content: Content | null) => {
+const contentComplete = (content: Content | undefined) => {
   if (!content) return false;
   if (content.kind === 'segmentation') return content.loaded;
   return volumeSettled(content) && content.volume.loaded.includes(1);
@@ -96,50 +109,47 @@ const contentComplete = (content: Content | null) => {
 const fullyLoaded = (content: Content) =>
   content.kind === 'segmentation'
     ? content.loaded
-    : content.volume.loaded.every((isLoaded) => isLoaded === 1);
+    : !content.volume.loaded.includes(0);
 
 // The loaded slice nearest the middle, once loading can add no more.
 function fallbackSlice(volume: Volume) {
   const middle = middleSlot(volume);
-  const loaded = [...volume.loaded.keys()].filter(
-    (slice) => volume.loaded[slice] === 1
-  );
-  if (!loaded.length) return null;
-  return loaded.reduce((best, slice) =>
-    Math.abs(slice - middle) < Math.abs(best - middle) ? slice : best
-  );
+  const below = volume.loaded.lastIndexOf(1, middle);
+  const above = volume.loaded.indexOf(1, middle);
+  if (above === -1) return below === -1 ? undefined : below;
+  return below !== -1 && middle - below <= above - middle ? below : above;
 }
 
 /**
  * The app's handle on one DICOM dataset: the current volume, its vtkImageData
- * and the one load that fills it. A new volume replaces the image and
- * restarts loading; disposing aborts it.
+ * and the one load that fills it. A new volume replaces the image and stops
+ * the load; disposing aborts it.
  */
 export default class DicomVolumeImage extends BaseProgressiveImage {
-  private content: Content | null = null;
+  private content?: Content;
 
-  private load: AbortController | null = null;
+  private load?: AbortController;
 
   private disposed = false;
 
-  private thumbnail: Promise<string | null> | null = null;
+  private thumbnail?: Promise<string | null>;
 
-  /** Settles the pending thumbnail once its slice is known; null when none is pending. */
-  private settleThumbnail: (() => void) | null = null;
+  /** Settles the pending thumbnail once its slice is known; absent when none is pending. */
+  private settleThumbnail?: () => void;
 
   private readonly events = mitt<DicomVolumeImageEvents>();
 
   private readonly init: Required<Omit<DicomVolumeImageInit, 'focus'>> &
     Pick<DicomVolumeImageInit, 'focus'>;
 
-  public segBuildInfo: SegmentationResult['metadata'] | null = null;
+  public segBuildInfo?: SegmentationResult['metadata'];
 
   constructor(init: DicomVolumeImageInit = {}) {
     super();
     this.init = {
       ...init,
       runtime: init.runtime ?? useDicomRuntimeStore().runtime,
-      readSegmentation: init.readSegmentation ?? readSegmentationFile,
+      readSegmentation: init.readSegmentation ?? readSegmentationBytes,
       encodeThumbnail: init.encodeThumbnail ?? encodeThumbnailToUri,
     };
     this.loaded = computed(
@@ -148,34 +158,43 @@ export default class DicomVolumeImage extends BaseProgressiveImage {
   }
 
   /** The instances the current image is built from, in planned order. */
-  getInstances(): readonly Instance[] {
+  getInstances() {
     if (!this.content) return [];
     return this.content.kind === 'volume'
       ? this.content.volume.members
-      : this.content.instances;
+      : [this.content.instance];
   }
 
-  /** The volume being shown, or null before one is set and for SEG. */
+  /** The volume being shown, or undefined before one is set and for SEG. */
   getVolume() {
-    return this.content?.kind === 'volume' ? this.content.volume : null;
+    return this.content?.kind === 'volume' ? this.content.volume : undefined;
   }
 
   getModality() {
     return getDatasetModality(this.getInstances()[0]?.dataset);
   }
 
+  isMonochrome1() {
+    return isMonochrome1(this.getInstances()[0]?.dataset);
+  }
+
   /** Shows a newly allocated volume; slices it already holds stay loaded. */
   setVolume(volume: Volume) {
-    this.replaceContent({ kind: 'volume', volume, failed: new Set() });
+    this.replaceContent({
+      kind: 'volume',
+      volume,
+      failed: new Uint8Array(volume.dimensions[2]),
+      settledBelow: 0,
+    });
     this.replaceImage(toVtkImageData(volume));
     this.settleThumbnail?.();
   }
 
   /** A SEG object, which the segmentation reader turns into a labelmap. */
-  setSegmentation(instances: readonly Instance[]) {
+  setSegmentation(instance: Instance) {
     this.replaceContent({
       kind: 'segmentation',
-      instances,
+      instance,
       loaded: false,
       failed: false,
     });
@@ -211,18 +230,18 @@ export default class DicomVolumeImage extends BaseProgressiveImage {
     if (this.disposed) return Promise.reject(abortError('Image disposed'));
     this.thumbnail ??= new Promise((resolve, reject) => {
       this.settleThumbnail = () => {
-        const slice = this.disposed ? null : this.thumbnailSlice();
-        if (slice === undefined) return;
-        this.settleThumbnail = null;
+        const slice = this.disposed ? undefined : this.thumbnailSlice();
+        if (slice === 'pending') return;
+        this.settleThumbnail = undefined;
         if (this.disposed) reject(abortError('Image disposed'));
-        else if (slice === null) resolve(null);
+        else if (slice === undefined) resolve(null);
         else
           resolve(
             this.init.encodeThumbnail(
               sliceThumbnail(
                 this.vtkImageData.value,
                 slice,
-                isMonochrome1(this.getInstances()[0]?.dataset)
+                this.isMonochrome1()
               )
             )
           );
@@ -250,7 +269,7 @@ export default class DicomVolumeImage extends BaseProgressiveImage {
     if (this.disposed) return;
     this.disposed = true;
     this.load?.abort(abortError('Image disposed'));
-    this.load = null;
+    this.load = undefined;
     this.settleThumbnail?.();
     this.events.all.clear();
     super.dispose();
@@ -261,13 +280,13 @@ export default class DicomVolumeImage extends BaseProgressiveImage {
     this.stopLoad();
     this.content = content;
     this.forgetSettledThumbnail();
-    this.segBuildInfo = null;
+    this.segBuildInfo = undefined;
     this.updateStatus();
   }
 
   // A pending thumbnail settles from what loads next instead.
   private forgetSettledThumbnail() {
-    if (!this.settleThumbnail) this.thumbnail = null;
+    if (!this.settleThumbnail) this.thumbnail = undefined;
   }
 
   private replaceImage(image: vtkImageData) {
@@ -277,7 +296,7 @@ export default class DicomVolumeImage extends BaseProgressiveImage {
   }
 
   private finishLoad() {
-    this.load = null;
+    this.load = undefined;
     this.setLoading(false);
   }
 
@@ -295,17 +314,17 @@ export default class DicomVolumeImage extends BaseProgressiveImage {
     this.events.emit('status', status);
   }
 
-  /** Undefined while the slice to show may still load; null for none. */
+  /** 'pending' while the slice to show may still load; undefined for none. */
   private thumbnailSlice() {
     const { content } = this;
-    if (!content) return undefined;
+    if (!content) return 'pending';
     if (content.kind === 'segmentation') {
       if (content.loaded) return 0;
-      return content.failed ? null : undefined;
+      return content.failed ? undefined : 'pending';
     }
     const middle = middleSlot(content.volume);
-    if (content.volume.loaded[middle]) return middle;
-    if (!volumeSettled(content)) return undefined;
+    if (content.volume.loaded[middle] === 1) return middle;
+    if (!volumeSettled(content)) return 'pending';
     return fallbackSlice(content.volume);
   }
 
@@ -316,8 +335,7 @@ export default class DicomVolumeImage extends BaseProgressiveImage {
   ) {
     if ('error' in update) {
       const [, , , , first, last] = update.extent;
-      for (let slice = first; slice <= last; slice += 1)
-        content.failed.add(slice);
+      content.failed.fill(1, first, last + 1);
       this.events.emit('error', update.error);
     } else {
       applyVolumeUpdate(image, update);
@@ -336,7 +354,8 @@ export default class DicomVolumeImage extends BaseProgressiveImage {
   ) {
     const { volume } = content;
     const image = this.vtkImageData.value;
-    content.failed.clear();
+    content.failed.fill(0);
+    content.settledBelow = 0;
     this.forgetSettledThumbnail();
     const updates = loadVolume(volume, {
       runtime: this.init.runtime,
@@ -374,34 +393,21 @@ export default class DicomVolumeImage extends BaseProgressiveImage {
     content.failed = false;
     this.forgetSettledThumbnail();
     try {
-      await this.readSegmentationContent(content, signal);
+      const bytes = await readBytes(content.instance.source, signal);
+      const result = await this.init.readSegmentation(bytes);
+      if (signal.aborted) {
+        result.image.delete();
+        return;
+      }
+      this.segBuildInfo = result.metadata;
+      this.replaceImage(result.image);
+      content.loaded = true;
+      this.finishLoad();
+      this.updateStatus();
+      this.settleThumbnail?.();
     } catch (error) {
       if (!signal.aborted) content.failed = true;
       throw error;
     }
-  }
-
-  private async readSegmentationContent(
-    content: Content & { kind: 'segmentation' },
-    signal: AbortSignal
-  ) {
-    if (content.instances.length !== 1)
-      throw new Error(
-        `Cannot handle multiple SEG files. Expected 1, got ${content.instances.length}`
-      );
-    const bytes = await readBytes(content.instances[0].source, signal);
-    const result = await this.init.readSegmentation(
-      new File([bytes as BlobPart], 'seg.dcm')
-    );
-    if (signal.aborted) {
-      result.image.delete();
-      return;
-    }
-    this.segBuildInfo = result.metadata;
-    this.replaceImage(result.image);
-    content.loaded = true;
-    this.finishLoad();
-    this.updateStatus();
-    this.settleThumbnail?.();
   }
 }

@@ -174,11 +174,14 @@ function prepareLeafDataSources(manifest: Manifest, datasetFiles: FileEntry[]) {
       return true;
     });
 
+    // A collection is a volume VolView assembled; a backend dataset per file is not.
+    const savedVolume = byId[ds.dataSourceId]?.type === 'collection';
     return uniqueSources.map(({ archivePaths, ...src }) => ({
       ...src,
       stateFileLeaf: {
         stateID: ds.id,
         ...(archivePaths ? { archivePaths } : {}),
+        ...(savedVolume ? { savedVolume } : {}),
       },
     }));
   });
@@ -214,6 +217,8 @@ export type RestoreOptions = {
   migration?: ManifestMigration;
   /** State dataset id to the store ids a replan split it into. */
   splitDatasets?: Record<string, string[]>;
+  /** Saved volume id to the larger loaded volume it loaded inside. */
+  enclosedDatasets?: Record<string, string>;
 };
 
 const restoreOptions = ({
@@ -221,11 +226,13 @@ const restoreOptions = ({
   failedLeaves = [],
   migration,
   splitDatasets = {},
+  enclosedDatasets = {},
 }: RestoreOptions = {}) => ({
   missingFiles,
   failedLeaves,
   migration,
   splitDatasets,
+  enclosedDatasets,
 });
 
 export const createStateFileRestorer = ({
@@ -239,8 +246,13 @@ export const createStateFileRestorer = ({
     stateIDToStoreID: Record<string, string>,
     options?: RestoreOptions
   ) {
-    const { missingFiles, failedLeaves, migration, splitDatasets } =
-      restoreOptions(options);
+    const {
+      missingFiles,
+      failedLeaves,
+      migration,
+      splitDatasets,
+      enclosedDatasets,
+    } = restoreOptions(options);
     const viewStore = views ?? useViewStore();
     const byId = dataSourcesById(manifest);
     const datasets = manifestDatasets(manifest);
@@ -306,18 +318,25 @@ export const createStateFileRestorer = ({
 
     useToolStore().deserialize(manifest, resolveSegment, stateIDToStoreID);
 
+    const notRestoredOn = (id: string, loadedAs: string) =>
+      `- image: ${imageName(id)} (${loadedAs}; the annotations, segmentations, ` +
+      'layers and view settings saved on it were not restored)';
+    const isLoadedElsewhere = (id: string | undefined) =>
+      id !== undefined && (id in splitDatasets || id in enclosedDatasets);
     const missingBases = unresolvedDatasets
-      .filter(({ id }) => !(id in splitDatasets))
+      .filter(({ id }) => !isLoadedElsewhere(id))
       .map(({ id }) => imageName(id));
-    // Saved state has no single target when its dataset becomes several volumes.
-    const splitBases = unresolvedDatasets
-      .filter(({ id }) => id in splitDatasets)
-      .map(
-        ({ id }) =>
-          `- image: ${imageName(id)} (loaded as ${splitDatasets[id].length} ` +
-          'volumes; the annotations, layers and view settings saved on it were ' +
-          'not restored)'
-      );
+    // Saved state has no target on its own grid when its dataset loads as
+    // several volumes or inside a larger one.
+    const loadedElsewhere = unresolvedDatasets.flatMap(({ id }) => {
+      if (id in splitDatasets)
+        return [
+          notRestoredOn(id, `loaded as ${splitDatasets[id].length} volumes`),
+        ];
+      if (id in enclosedDatasets)
+        return [notRestoredOn(id, 'loaded inside a larger volume')];
+      return [];
+    });
     // Partially restored datasets need member notices; unresolved datasets are named above.
     const missingMembers = missingFiles
       .filter(({ stateID }) => stateID in stateIDToStoreID)
@@ -341,12 +360,16 @@ export const createStateFileRestorer = ({
     ];
     const missing = [
       ...missingBases.map((name) => `- image: ${name}`),
-      ...splitBases,
+      ...loadedElsewhere,
       ...missingMembers,
       ...failedMembers,
-      ...[...(migration?.droppedMasks ?? []), ...skippedLabelmaps].map(
-        ({ name, reason }) => `- labelmap: ${name} (${reason})`
-      ),
+      ...[
+        ...(migration?.droppedMasks ?? []),
+        // Their image line already names them.
+        ...skippedLabelmaps.filter(
+          ({ parentImage }) => !isLoadedElsewhere(parentImage)
+        ),
+      ].map(({ name, reason }) => `- labelmap: ${name} (${reason})`),
     ];
     if (missing.length > 0) {
       addWarning('Some scene content could not be restored', {
@@ -393,7 +416,7 @@ const withLayoutViews = (manifest: Manifest) => {
 
 // Asking each member whether it is a session would read its archive whole.
 const isSavedArchiveMember = (dataSource: DataSource) =>
-  !!findStateFileLeaves(dataSource)[0]?.archivePaths?.length;
+  (findStateFileLeaves(dataSource)[0]?.archivePaths?.length ?? 0) > 0;
 
 export const restoreStateFile: ImportHandler = async (dataSource, context) => {
   if (
