@@ -250,6 +250,10 @@ test.describe('VTK crop and reslice interactions', () => {
     await expect(obliqueGrid).toBeVisible();
     await waitForTransitions(obliqueGrid);
     await utils.moveToElement(header);
+    // The Layouts tooltip fades out over the coronal view the baseline captures.
+    await expect(
+      page.locator('.v-tooltip .v-overlay__content:visible')
+    ).toHaveCount(0);
     await expect
       .poll(async () => {
         const cursor = cursorPositions(
