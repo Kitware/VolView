@@ -331,14 +331,19 @@ export const createVolViewPage = (page: Page, scratch: Scratch) => {
     return settingsDialog;
   };
 
+  /** Clicks the close button within `dialog` and waits for `dialog` to hide. */
+  const closeDialog = async (dialog: Locator) => {
+    // The active class leaves on close, so follow the element itself out.
+    const handle = await dialog.elementHandle();
+    await dialog.locator('button.close-button').click();
+    await handle.waitForElementState('hidden');
+  };
+
   const closeSettings = async () => {
     await expect(settingsDialog.locator('.v-card-title')).toHaveText(
       'Settings'
     );
-    // The active class leaves on close, so follow the element itself out.
-    const dialog = await settingsDialog.elementHandle();
-    await settingsDialog.locator('button.close-button').click();
-    await dialog?.waitForElementState('hidden');
+    await closeDialog(settingsDialog);
   };
 
   const openLayoutMenu = async (minOptionCount = 1) => {
@@ -545,6 +550,7 @@ export const createVolViewPage = (page: Page, scratch: Scratch) => {
     openMenu,
     closeMenu,
     openSettings,
+    closeDialog,
     closeSettings,
     openLayoutMenu,
     getLayoutOptionTitles,

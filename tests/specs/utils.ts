@@ -418,10 +418,34 @@ export const createUtils = (page: Page, scratch: Scratch) => {
       )
     );
 
+  const volumeInfo = page.locator('[data-testid="volume-info"]');
+
+  /** Opens the Info dialog from the first data card's menu. */
+  const openVolumeInfo = async () => {
+    const menu = await volview.openMenu(volview.datasetMenuButtons.first());
+    await menu.locator('[data-testid="dataset-menu-info-item"]').click();
+    await expect(volumeInfo).toBeVisible();
+    await waitForTransitions(volumeInfo);
+  };
+
+  // The fading scrim takes clicks until the whole overlay unmounts.
+  const closeVolumeInfo = () =>
+    volview.closeDialog(
+      page.locator('.v-dialog.v-overlay--active', { has: volumeInfo })
+    );
+
+  /** The Info dialog's spacing step along `axis`. */
+  const volumeInfoStep = (axis: 'X' | 'Y' | 'Z') =>
+    volumeInfo.locator(`[data-testid="spacing-axis-${axis}"] td:nth-child(2)`);
+
   return {
     dropFiles,
     writeDicomFiles,
     writeAcquisitions,
+    volumeInfo,
+    openVolumeInfo,
+    closeVolumeInfo,
+    volumeInfoStep,
     captureViewPixels,
     capture2DViewPixels,
     capture2DViewScreenshotMetrics,
