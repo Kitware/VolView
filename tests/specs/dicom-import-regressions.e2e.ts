@@ -103,7 +103,7 @@ async function expectOneWarning(
 }
 
 test.describe('Local DICOM import regressions', () => {
-  test('loads every slice in order with slightly different slice orientations', async ({
+  test('keeps the planned 5 mm spacing with slightly different slice orientations', async ({
     page,
     volview,
     utils,
@@ -131,6 +131,9 @@ test.describe('Local DICOM import regressions', () => {
     await volview.waitForLoadingIndicator(
       page.locator('[data-testid~="vtk-two-view"]').first()
     );
+    await utils.openVolumeInfo();
+    await expect(utils.volumeInfoStep('Z')).toHaveText('5');
+    await utils.closeVolumeInfo();
     const view = await axialView(page, 121);
     for (const index of [0, 60, 120]) {
       await selectSlice(page, view, index, 121);
