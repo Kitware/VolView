@@ -23,7 +23,6 @@ import {
 const runtimes: DicomRuntime[] = [];
 afterEach(() => runtimes.splice(0).forEach((runtime) => runtime.dispose()));
 
-/** No decoder assets: anything not decoded natively fails loudly. */
 const nativeOnly = () => {
   const runtime = createDicomRuntime({});
   runtimes.push(runtime);
@@ -113,7 +112,7 @@ const frameUnit = (valueOffset: number, frame: number): DecodeUnit => {
   };
 };
 
-/** A runtime whose table tries `decoder` first for transfer syntax `codec`. */
+/** A runtime whose table reads transfer syntax `codec` with `decoder`. */
 const runtimeFor = (codec: string, decoder: PixelDecoder) => {
   const runtime = createDicomRuntime({
     decoders: (decoders) => {
@@ -122,7 +121,7 @@ const runtimeFor = (codec: string, decoder: PixelDecoder) => {
         ...table,
         byTransferSyntax: new Map([
           ...table.byTransferSyntax,
-          [codec, [decoder, decoders.gdcm]],
+          [codec, [decoder]],
         ]),
       };
     },
@@ -140,8 +139,8 @@ describe('loadVolume with native frames', () => {
     const { volume, updates } = await load([instance], { readConcurrency: 1 });
 
     const start = instance.pixelData!.valueOffset;
-    expect(updates.map((update) => update.slot)).toEqual([0, 4, 2, 1, 3]);
-    expect(updates[2]).toEqual({
+    expect(updates.map((update) => update.slot)).toEqual([2, 0, 4, 1, 3]);
+    expect(updates[0]).toEqual({
       slot: 2,
       extent: [0, 2, 0, 1, 2, 2],
       range: [
@@ -150,7 +149,7 @@ describe('loadVolume with native frames', () => {
     });
     expect(ranges).toEqual([
       undefined,
-      ...[0, 4, 2, 1, 3].map((frame) => ({
+      ...[2, 0, 4, 1, 3].map((frame) => ({
         start: start + frame * 12,
         end: start + (frame + 1) * 12,
       })),
@@ -299,12 +298,12 @@ describe('loadVolume with native frames', () => {
         `bytes=${start + index * 12}-${start + (index + count) * 12 - 1}`;
       const [header, probe, ...rest] = asked;
       expect(header).toBeNull();
-      expect(probe).toBe(frames(0));
+      expect(probe).toBe(frames(2));
       expect(rest).toHaveLength(requests - 2);
       expect(rest).toEqual(
         behavior === 'honors'
-          ? expect.arrayContaining([1, 2, 3, 4].map((index) => frames(index)))
-          : [frames(1, FRAMES - 1)]
+          ? expect.arrayContaining([0, 1, 3, 4].map((index) => frames(index)))
+          : [frames(0, FRAMES)]
       );
       expect(Array.from(volume.data)).toEqual(words);
     }
@@ -323,7 +322,7 @@ describe('loadVolume with native frames', () => {
     expect(ranges).toEqual([undefined]);
   });
 
-  it('hands a declined instance to the whole-instance decoder', async () => {
+  it('fails every slice of an instance its decoder declines, saying why', async () => {
     const { bytes } = multiframe({ photometric: 'PALETTE COLOR' });
     const instance = await readInstance(blobOf(bytes), signal());
 
@@ -331,7 +330,7 @@ describe('loadVolume with native frames', () => {
 
     expect(updates).toEqual(
       failsWhole(
-        /^File .* \(member 0\) could not be decoded: GDCM decoding needs createDicomRuntime\(\{ assets \}\)$/
+        /has no decoder: Native frames declined \(No usable Palette Color Lookup Table Descriptor\)$/
       )
     );
   });
@@ -355,9 +354,9 @@ describe('loadVolume with native frames', () => {
     });
 
     const start = instance.pixelData!.valueOffset;
-    expect(updates.map((update) => update.slot)).toEqual([0, 4, 2, 1, 3]);
+    expect(updates.map((update) => update.slot)).toEqual([2, 0, 4, 1, 3]);
     expect(ranges.slice(1)).toEqual(
-      [0, 4, 2, 1, 3].map((frame) => ({
+      [2, 0, 4, 1, 3].map((frame) => ({
         start: start + frame * 12,
         end: start + (frame + 1) * 12,
       }))

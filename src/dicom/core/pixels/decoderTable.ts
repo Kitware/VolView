@@ -6,6 +6,7 @@ import {
   IMPLICIT_VR_LITTLE_ENDIAN,
 } from '../metadata/dicomLayout';
 import type { VolumeBufferConstructor } from '../volume/pixelFormat';
+import { deflatedDecoder } from './deflatedDecoder';
 import { nativeFrameDecoder } from './nativeFrame';
 import type { DecodeUnit, PixelDecoder } from './pixelDecoder';
 
@@ -25,23 +26,32 @@ export const singleDecoderTable = (decoder: PixelDecoder): DecoderTable => ({
   names: new Map(),
 });
 
-type Codec = 'native' | 'gdcm' | 'htj2k' | 'none';
+type Codec =
+  | 'native'
+  | 'deflated'
+  | 'rle'
+  | 'jpeg'
+  | 'jpegLossless'
+  | 'jpegLs'
+  | 'jpeg2000'
+  | 'htj2k'
+  | 'none';
 
 // prettier-ignore
 const SYNTAXES: Array<[string, string, Codec]> = [
   [IMPLICIT_VR_LITTLE_ENDIAN, 'Implicit VR Little Endian', 'native'],
   [EXPLICIT_VR_LITTLE_ENDIAN, 'Explicit VR Little Endian', 'native'],
   [EXPLICIT_VR_BIG_ENDIAN, 'Explicit VR Big Endian', 'native'],
-  [DEFLATED_EXPLICIT_VR_LITTLE_ENDIAN, 'Deflated Explicit VR Little Endian', 'gdcm'],
-  ['1.2.840.10008.1.2.4.50', 'JPEG Baseline', 'gdcm'],
-  ['1.2.840.10008.1.2.4.51', 'JPEG Extended', 'gdcm'],
-  ['1.2.840.10008.1.2.4.57', 'JPEG Lossless', 'gdcm'],
-  ['1.2.840.10008.1.2.4.70', 'JPEG Lossless, First-Order Prediction', 'gdcm'],
-  ['1.2.840.10008.1.2.4.80', 'JPEG-LS Lossless', 'gdcm'],
-  ['1.2.840.10008.1.2.4.81', 'JPEG-LS Near-Lossless', 'gdcm'],
-  ['1.2.840.10008.1.2.4.90', 'JPEG 2000 Lossless', 'gdcm'],
-  ['1.2.840.10008.1.2.4.91', 'JPEG 2000', 'gdcm'],
-  ['1.2.840.10008.1.2.5', 'RLE Lossless', 'gdcm'],
+  [DEFLATED_EXPLICIT_VR_LITTLE_ENDIAN, 'Deflated Explicit VR Little Endian', 'deflated'],
+  ['1.2.840.10008.1.2.4.50', 'JPEG Baseline', 'jpeg'],
+  ['1.2.840.10008.1.2.4.51', 'JPEG Extended', 'jpeg'],
+  ['1.2.840.10008.1.2.4.57', 'JPEG Lossless', 'jpegLossless'],
+  ['1.2.840.10008.1.2.4.70', 'JPEG Lossless, First-Order Prediction', 'jpegLossless'],
+  ['1.2.840.10008.1.2.4.80', 'JPEG-LS Lossless', 'jpegLs'],
+  ['1.2.840.10008.1.2.4.81', 'JPEG-LS Near-Lossless', 'jpegLs'],
+  ['1.2.840.10008.1.2.4.90', 'JPEG 2000 Lossless', 'jpeg2000'],
+  ['1.2.840.10008.1.2.4.91', 'JPEG 2000', 'jpeg2000'],
+  ['1.2.840.10008.1.2.5', 'RLE Lossless', 'rle'],
   ['1.2.840.10008.1.2.4.94', 'JPIP Referenced', 'none'],
   ['1.2.840.10008.1.2.4.95', 'JPIP Referenced Deflate', 'none'],
   ['1.2.840.10008.1.2.4.100', 'MPEG2 Main Profile', 'none'],
@@ -63,29 +73,32 @@ const SYNTAXES: Array<[string, string, Codec]> = [
 
 /** The runtime's worker-backed decoders, which a table is built around. */
 export type RuntimeDecoders = Readonly<{
-  gdcm: PixelDecoder;
   htj2k: PixelDecoder;
+  jpeg: PixelDecoder;
+  jpeg2000: PixelDecoder;
+  jpegLossless: PixelDecoder;
+  jpegLs: PixelDecoder;
+  rle: PixelDecoder;
 }>;
 
-/**
- * Native frames for uncompressed syntaxes, then GDCM for every syntax it may
- * know. HTJ2K, which GDCM lacks, goes to OpenJPH.
- */
-export function defaultDecoderTable({
-  gdcm,
-  htj2k,
-}: RuntimeDecoders): DecoderTable {
+/** Each listed syntax has the one decoder that reads it; any other has none. */
+export function defaultDecoderTable(decoders: RuntimeDecoders): DecoderTable {
   const candidates = {
-    native: [nativeFrameDecoder, gdcm],
-    gdcm: [gdcm],
-    htj2k: [htj2k],
+    native: [nativeFrameDecoder],
+    deflated: [deflatedDecoder],
+    rle: [decoders.rle],
+    jpeg: [decoders.jpeg],
+    jpegLossless: [decoders.jpegLossless],
+    jpegLs: [decoders.jpegLs],
+    jpeg2000: [decoders.jpeg2000],
+    htj2k: [decoders.htj2k],
     none: [],
   };
   return {
     byTransferSyntax: new Map(
       SYNTAXES.map(([uid, , codec]) => [uid, candidates[codec]])
     ),
-    fallback: [gdcm],
+    fallback: [],
     names: new Map(SYNTAXES.map(([uid, name]) => [uid, name])),
   };
 }
