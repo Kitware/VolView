@@ -3,7 +3,7 @@ import { toRefs, computed, useTemplateRef } from 'vue';
 import ViewOverlayGrid from '@/src/components/ViewOverlayGrid.vue';
 import { Maybe } from '@/src/types';
 import { useCineFrame } from '@/src/composables/useCineFrame';
-import DicomQuickInfoButton from '@/src/components/DicomQuickInfoButton.vue';
+import VolumeInfoButton from '@/src/components/VolumeInfoButton.vue';
 import { useImage } from '@/src/composables/useCurrentImage';
 import { useNarrowPane } from '@/src/composables/useNarrowPane';
 import ViewLayoutActions from '@/src/components/ViewLayoutActions.vue';
@@ -47,7 +47,7 @@ const compact = useNarrowPane(controls, FULL_ROW_PANE_WIDTH);
     </template>
     <template v-slot:top-right>
       <div class="annotation-cell">
-        <dicom-quick-info-button :image-id="imageId"></dicom-quick-info-button>
+        <volume-info-button :image-id="imageId"></volume-info-button>
       </div>
     </template>
     <template #bottom-right>

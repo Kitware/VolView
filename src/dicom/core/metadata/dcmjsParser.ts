@@ -102,8 +102,12 @@ const viewBytes = (value: unknown) => {
 export const hex4 = (value: number) =>
   value.toString(16).padStart(4, '0').toUpperCase();
 
-const dictionaryVr = (group: number, element: number) =>
-  DicomMetaDictionary.dictionary[`(${hex4(group)},${hex4(element)})`]?.vr;
+/** A tag as dcmjs's dictionary keys it, such as (0020,0011). */
+export const formatTag = (group: number, element: number) =>
+  `(${hex4(group)},${hex4(element)})`;
+
+export const dictionaryEntry = (group: number, element: number) =>
+  DicomMetaDictionary.dictionary[formatTag(group, element)];
 
 /** dcmjs reads from an ArrayBuffer, which a whole-buffer view already is. */
 const pastDeflatedMeta = (syntax: unknown, offset: number, end: number) =>
@@ -183,7 +187,7 @@ const isKnownUnknown = (
   element: number
 ) => {
   if (vr !== 'UN') return false;
-  const known = dictionaryVr(group, element);
+  const known = dictionaryEntry(group, element)?.vr;
   return known !== undefined && known !== 'UN';
 };
 
@@ -193,7 +197,7 @@ const peekElementHead = (dataSet: DicomReadStream, syntax: string) => {
   dataSet.setEndian(syntax !== EXPLICIT_VR_BIG_ENDIAN);
   const group = dataSet.readUint16();
   const element = dataSet.readUint16();
-  const vr = implicit ? dictionaryVr(group, element) : dataSet.readVR();
+  const vr = implicit ? dictionaryEntry(group, element)?.vr : dataSet.readVR();
   const length32 = implicit || !SHORT_LENGTH_VRS.has(vr ?? '');
   if (length32 && !implicit) dataSet.increment(RESERVED_LENGTH);
   const length = length32 ? dataSet.readUint32() : dataSet.readUint16();
