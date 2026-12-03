@@ -17,9 +17,9 @@ const dicomInfo = computed(() => {
   if (volumeKey && isDicomImage(volumeKey)) {
     const volumeInfo = dicomStore.volumeInfo[volumeKey];
     const studyKey = dicomStore.volumeStudy[volumeKey];
-    const studyInfo = dicomStore.studyInfo[studyKey];
-    const patientKey = dicomStore.studyPatient[studyKey];
-    const patientInfo = dicomStore.patientInfo[patientKey];
+    const studyInfo = dicomStore.studyInfo.get(studyKey)!;
+    const patientKey = dicomStore.studyPatient.get(studyKey)!;
+    const patientInfo = dicomStore.patientInfo.get(patientKey)!;
 
     const patientID = patientInfo.PatientID;
     const studyID = studyInfo.StudyID;

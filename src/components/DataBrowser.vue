@@ -33,7 +33,7 @@ export default defineComponent({
 
     // TODO show patient ID in parens if there is a name conflict
     const patients = computed(() =>
-      Object.entries(dicomStore.patientInfo)
+      [...dicomStore.patientInfo]
         .map(([key, info]) => ({
           key,
           name: info.PatientName || ANONYMOUS_PATIENT,
@@ -97,17 +97,20 @@ export default defineComponent({
       }
     });
 
-    const patientVolumes = computed(() =>
-      Object.fromEntries(
-        Object.entries(dicomStore.patientStudies).map(([patient, studies]) => [
-          patient,
-          studies.flatMap((study) => dicomStore.studyVolumes[study] ?? []),
-        ])
-      )
+    const patientVolumes = computed(
+      () =>
+        new Map(
+          [...dicomStore.patientStudies].map(([patient, studies]) => [
+            patient,
+            studies.flatMap(
+              (study) => dicomStore.studyVolumes.get(study) ?? []
+            ),
+          ])
+        )
     );
     watch(patientVolumes, (volumes, oldVolumes) => {
-      Object.entries(volumes).forEach(([patient, ids]) => {
-        const oldIds = oldVolumes[patient] ?? [];
+      volumes.forEach((ids, patient) => {
+        const oldIds = oldVolumes.get(patient) ?? [];
         if (ids.some((id) => !oldIds.includes(id))) {
           openPanel(patient);
         }
@@ -115,8 +118,8 @@ export default defineComponent({
     });
 
     const deletePatient = (key: string) => {
-      dicomStore.patientStudies[key]
-        .flatMap((study) => dicomStore.studyVolumes[study])
+      (dicomStore.patientStudies.get(key) ?? [])
+        .flatMap((study) => dicomStore.studyVolumes.get(study) ?? [])
         .forEach(datasetStore.remove);
     };
 

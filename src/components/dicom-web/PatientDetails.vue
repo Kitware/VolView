@@ -27,14 +27,14 @@ export default defineComponent({
 
     const studies = computed(() => {
       const { patientStudies, studyInfo, studyVolumes } = dicomStore;
-      return patientStudies[patientKey.value].map((studyKey) => {
-        const info = studyInfo[studyKey];
+      return patientStudies.get(patientKey.value)!.map((studyKey) => {
+        const info = studyInfo.get(studyKey)!;
         return {
           ...info,
           key: studyKey,
           title:
             info.StudyDescription || info.StudyDate || info.StudyInstanceUID,
-          volumeKeys: studyVolumes[studyKey].sort(),
+          volumeKeys: studyVolumes.get(studyKey)!.sort(),
         };
       });
     });

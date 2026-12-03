@@ -33,14 +33,14 @@ export default defineComponent({
     const studies = computed(() => {
       const selPatient = patientKey.value;
       const { patientStudies, studyInfo, studyVolumes } = dicomStore;
-      return (patientStudies[selPatient] ?? []).map((studyKey) => {
-        const info = studyInfo[studyKey];
+      return (patientStudies.get(selPatient) ?? []).map((studyKey) => {
+        const info = studyInfo.get(studyKey)!;
         return {
           ...info,
           key: studyKey,
           title:
             info.StudyDescription || info.StudyDate || info.StudyInstanceUID,
-          volumeKeys: studyVolumes[studyKey].sort(),
+          volumeKeys: studyVolumes.get(studyKey)!.sort(),
         };
       });
     });
@@ -63,7 +63,7 @@ export default defineComponent({
 
     const removeSelectedStudies = () => {
       selected.value
-        .flatMap((study) => dicomStore.studyVolumes[study])
+        .flatMap((study) => dicomStore.studyVolumes.get(study) ?? [])
         .forEach(dataStore.remove);
       selected.value = [];
     };

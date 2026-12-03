@@ -115,7 +115,7 @@ export const useDicomWebStore = defineStore('dicom-web', () => {
       )[middleSlice];
 
     const studyKey = dicoms.volumeStudy[volumeKey];
-    const studyInfo = dicoms.studyInfo[studyKey];
+    const studyInfo = dicoms.studyInfo.get(studyKey)!;
     const instance = {
       studyInstanceUID: studyInfo.StudyInstanceUID,
       seriesInstanceUID: volumeInfo.SeriesInstanceUID,
@@ -127,8 +127,9 @@ export const useDicomWebStore = defineStore('dicom-web', () => {
   const fetchPatientMeta = async (patientKey: string) => {
     const dicoms = useDicomMetaStore();
     const series = await Promise.allSettled(
-      dicoms.patientStudies[patientKey]
-        .map((studyKey) => dicoms.studyInfo[studyKey])
+      dicoms.patientStudies
+        .get(patientKey)!
+        .map((studyKey) => dicoms.studyInfo.get(studyKey)!)
         .map(async (studyMeta) => {
           const seriesMetas = await retrieveStudyMetadata(cleanHost.value, {
             studyInstanceUID: studyMeta.StudyInstanceUID,
@@ -147,7 +148,7 @@ export const useDicomWebStore = defineStore('dicom-web', () => {
     const series = await Promise.allSettled(
       volumeKeys.map(async (volumeKey) => {
         const volumeMeta = dicoms.volumeInfo[volumeKey];
-        const studyMeta = dicoms.studyInfo[dicoms.volumeStudy[volumeKey]];
+        const studyMeta = dicoms.studyInfo.get(dicoms.volumeStudy[volumeKey])!;
         const instanceMetas = await retrieveSeriesMetadata(cleanHost.value, {
           studyInstanceUID: studyMeta.StudyInstanceUID,
           seriesInstanceUID: volumeMeta.SeriesInstanceUID,
@@ -189,7 +190,7 @@ export const useDicomWebStore = defineStore('dicom-web', () => {
       if (!volumeInfo) {
         throw new Error('DICOMWeb metadata is unavailable for this series');
       }
-      const studyInfo = dicoms.studyInfo[dicoms.volumeStudy[volumeKey]];
+      const studyInfo = dicoms.studyInfo.get(dicoms.volumeStudy[volumeKey])!;
       const seriesInfo = {
         studyInstanceUID: studyInfo.StudyInstanceUID,
         seriesInstanceUID: volumeInfo.SeriesInstanceUID,
@@ -283,10 +284,7 @@ export const useDicomWebStore = defineStore('dicom-web', () => {
       return `Error fetching DICOMWeb data: ${fetchError.value}`;
 
     const dicoms = useDicomMetaStore();
-    if (
-      fetchDicomsProgress.value === 'Done' &&
-      Object.values(dicoms.patientInfo).length === 0
-    )
+    if (fetchDicomsProgress.value === 'Done' && dicoms.patientInfo.size === 0)
       return 'Found zero dicoms.';
 
     return '';

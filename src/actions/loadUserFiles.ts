@@ -150,7 +150,7 @@ function filterMatchingNames(
 function getStudyUID(volumeID: string) {
   const dicomStore = useDICOMStore();
   const studyKey = dicomStore.volumeStudy[volumeID];
-  return dicomStore.studyInfo[studyKey]?.StudyInstanceUID;
+  return dicomStore.studyInfo.get(studyKey)?.StudyInstanceUID;
 }
 
 function findBaseDataSource(

@@ -59,15 +59,17 @@ type State = {
   // volume invalidation information
   needsRebuild: Record<string, boolean>;
 
+  // Maps, since patient and study keys are header text that can name an
+  // Object member.
   // patientKey -> patient info
-  patientInfo: Record<string, PatientInfo>;
+  patientInfo: Map<string, PatientInfo>;
   // patientKey -> array of studyKeys
-  patientStudies: Record<string, string[]>;
+  patientStudies: Map<string, string[]>;
 
   // studyKey -> study info
-  studyInfo: Record<string, StudyInfo>;
+  studyInfo: Map<string, StudyInfo>;
   // studyKey -> array of volumeKeys
-  studyVolumes: Record<string, string[]>;
+  studyVolumes: Map<string, string[]>;
 
   // volumeKey -> volume info
   volumeInfo: Record<string, VolumeInfo>;
@@ -76,7 +78,7 @@ type State = {
   // volumeKey -> studyKey
   volumeStudy: Record<string, string>;
   // studyKey -> patientKey
-  studyPatient: Record<string, string>;
+  studyPatient: Map<string, string>;
 };
 
 /**
@@ -138,13 +140,13 @@ export const getWindowLevels = (info: VolumeInfo) => {
 export const useDICOMStore = defineStore('dicom', {
   state: (): State => ({
     sliceData: {},
-    patientInfo: {},
-    patientStudies: {},
-    studyInfo: {},
-    studyVolumes: {},
+    patientInfo: new Map(),
+    patientStudies: new Map(),
+    studyInfo: new Map(),
+    studyVolumes: new Map(),
     volumeInfo: {},
     volumeStudy: {},
-    studyPatient: {},
+    studyPatient: new Map(),
     needsRebuild: {},
   }),
   actions: {
@@ -288,23 +290,23 @@ export const useDICOMStore = defineStore('dicom', {
       const studyKey = study.StudyInstanceUID;
       const volumeKey = volume.VolumeID;
 
-      if (!(patientKey in this.patientInfo)) {
-        this.patientInfo[patientKey] = patient;
-        this.patientStudies[patientKey] = [];
+      if (!this.patientInfo.has(patientKey)) {
+        this.patientInfo.set(patientKey, patient);
+        this.patientStudies.set(patientKey, []);
       }
 
-      if (!(studyKey in this.studyInfo)) {
-        this.studyInfo[studyKey] = study;
-        this.studyVolumes[studyKey] = [];
-        this.studyPatient[studyKey] = patientKey;
-        this.patientStudies[patientKey].push(studyKey);
+      if (!this.studyInfo.has(studyKey)) {
+        this.studyInfo.set(studyKey, study);
+        this.studyVolumes.set(studyKey, []);
+        this.studyPatient.set(studyKey, patientKey);
+        this.patientStudies.get(patientKey)!.push(studyKey);
       }
 
       if (!(volumeKey in this.volumeInfo)) {
         this.volumeInfo[volumeKey] = volume;
         this.volumeStudy[volumeKey] = studyKey;
         this.sliceData[volumeKey] = {};
-        this.studyVolumes[studyKey].push(volumeKey);
+        this.studyVolumes.get(studyKey)!.push(volumeKey);
       }
     },
 
@@ -317,39 +319,41 @@ export const useDICOMStore = defineStore('dicom', {
         delete this.sliceData[volumeKey];
         delete this.volumeStudy[volumeKey];
 
-        removeFromArray(this.studyVolumes[studyKey], volumeKey);
-        if (this.studyVolumes[studyKey].length === 0) {
+        const studyVolumes = this.studyVolumes.get(studyKey)!;
+        removeFromArray(studyVolumes, volumeKey);
+        if (studyVolumes.length === 0) {
           this._deleteStudy(studyKey);
         }
       }
     },
 
     _deleteStudy(studyKey: string) {
-      if (studyKey in this.studyInfo) {
-        const patientKey = this.studyPatient[studyKey];
-        delete this.studyInfo[studyKey];
-        delete this.studyPatient[studyKey];
+      if (this.studyInfo.has(studyKey)) {
+        const patientKey = this.studyPatient.get(studyKey)!;
+        this.studyInfo.delete(studyKey);
+        this.studyPatient.delete(studyKey);
 
-        [...this.studyVolumes[studyKey]].forEach((volumeKey) =>
+        [...this.studyVolumes.get(studyKey)!].forEach((volumeKey) =>
           this.deleteVolume(volumeKey)
         );
-        delete this.studyVolumes[studyKey];
+        this.studyVolumes.delete(studyKey);
 
-        removeFromArray(this.patientStudies[patientKey], studyKey);
-        if (this.patientStudies[patientKey].length === 0) {
+        const patientStudies = this.patientStudies.get(patientKey)!;
+        removeFromArray(patientStudies, studyKey);
+        if (patientStudies.length === 0) {
           this._deletePatient(patientKey);
         }
       }
     },
 
     _deletePatient(patientKey: string) {
-      if (patientKey in this.patientInfo) {
-        delete this.patientInfo[patientKey];
+      if (this.patientInfo.has(patientKey)) {
+        this.patientInfo.delete(patientKey);
 
-        [...this.patientStudies[patientKey]].forEach((studyKey) =>
+        [...this.patientStudies.get(patientKey)!].forEach((studyKey) =>
           this._deleteStudy(studyKey)
         );
-        delete this.patientStudies[patientKey];
+        this.patientStudies.delete(patientKey);
       }
     },
   },
