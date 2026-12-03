@@ -52,7 +52,7 @@ const createLifecycleHelpers = ({
     );
   const captureOblique = (fileName = 'slice-lifecycle-oblique.png') =>
     utils.captureViewPixels(obliqueSlices, 40, fileName);
-  const moveToHeader = () => utils.moveToElement(page.locator('header'));
+  const { moveToHeader } = utils;
 
   async function showInAllViews(name = baseName) {
     await page.locator('[data-testid="module-tab-Data"]').click();

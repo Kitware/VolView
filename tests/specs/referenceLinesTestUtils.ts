@@ -8,7 +8,7 @@ export const createReferenceLinesUtils = (page: Page, scratch: Scratch) => {
   const utils = createUtils(page, scratch);
 
   const setReferenceLinesEnabled = async (enabled: boolean) => {
-    await utils.moveToElement(page.locator('header'));
+    await utils.moveToHeader();
     await expect(page.locator('.Vue-Toastification__toast')).toHaveCount(0);
     const dialog = await volview.openSettings();
     const label = dialog.locator('label', {

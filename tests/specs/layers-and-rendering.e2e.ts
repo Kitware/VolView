@@ -184,7 +184,7 @@ test.describe('Layers and Rendering', () => {
     await sliderThumb.focus();
     await page.keyboard.press('Home');
     await expect(inputElement).toHaveValue('0');
-    await utils.moveToElement(page.locator('header'));
+    await utils.moveToHeader();
     await expect
       .poll(
         async () => {
@@ -202,7 +202,7 @@ test.describe('Layers and Rendering', () => {
     await sliderThumb.focus();
     await page.keyboard.press('End');
     await expect(inputElement).toHaveValue('1');
-    await utils.moveToElement(page.locator('header'));
+    await utils.moveToHeader();
     await expect
       .poll(
         async () => {

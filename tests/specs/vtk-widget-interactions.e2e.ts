@@ -95,7 +95,7 @@ async function drag(
   await page.mouse.down();
   await page.mouse.move(Math.round(to.x), Math.round(to.y));
   await page.mouse.up();
-  await utils.moveToElement(page.locator('header'));
+  await utils.moveToHeader();
 }
 
 async function cropEdges(page: Page) {
@@ -187,13 +187,12 @@ test.describe('VTK crop and reslice interactions', () => {
     utils,
   }) => {
     const capture = capturer(utils);
-    const header = page.locator('header');
     await openRamp(volview, utils);
     await utils.selectLayout('Four Up', 3, true);
     await cropButton(page).click();
     await page.keyboard.press('Escape');
     await expect.poll(async () => (await cropEdges(page)).length).toBe(2);
-    await utils.moveToElement(header);
+    await utils.moveToHeader();
     await expect
       .poll(async () => {
         const pixels = volumePixels(await capture(volumeView, 'crop-original'));
@@ -219,7 +218,7 @@ test.describe('VTK crop and reslice interactions', () => {
     await cropButton(page).click();
     await page.locator('[data-testid="control-button-Reset Crop"]').click();
     await page.keyboard.press('Escape');
-    await utils.moveToElement(header);
+    await utils.moveToHeader();
     await expect
       .poll(async () => Math.abs((await cropEdges(page))[0].x - left.x))
       .toBeLessThan(1);
@@ -237,7 +236,6 @@ test.describe('VTK crop and reslice interactions', () => {
     utils,
   }) => {
     const capture = capturer(utils);
-    const header = page.locator('header');
     const obliqueGrid = page.locator('.oblique-grid');
     await openRamp(volview, utils);
     await volview.layoutButton.click();
@@ -249,7 +247,7 @@ test.describe('VTK crop and reslice interactions', () => {
       .click();
     await expect(obliqueGrid).toBeVisible();
     await waitForTransitions(obliqueGrid);
-    await utils.moveToElement(header);
+    await utils.moveToHeader();
     await expect
       .poll(async () => {
         const cursor = cursorPositions(
@@ -286,7 +284,7 @@ test.describe('VTK crop and reslice interactions', () => {
       .toBeGreaterThan(1000);
 
     await page.locator('[data-testid="control-button-Reset Views"]').click();
-    await utils.moveToElement(header);
+    await utils.moveToHeader();
     await expect
       .poll(async () =>
         changedGrayPixels(original, await capture(coronalView, 'reslice-reset'))

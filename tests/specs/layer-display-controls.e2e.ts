@@ -39,7 +39,7 @@ const createDisplayHelpers = ({
 }) => {
   const option = (title: string) =>
     page.locator('[role="option"]', { hasText: containsText(title) }).first();
-  const moveToHeader = () => utils.moveToElement(page.locator('header'));
+  const { moveToHeader } = utils;
   const saveScreenshot = (name: string) =>
     page.screenshot({ path: path.join(TEMP_DIR, name) });
 

@@ -30,7 +30,7 @@ const createPaletteHelpers = ({
       .locator('.color-map-swatch')
       .first()
       .evaluate((element) => getComputedStyle(element).backgroundImage);
-  const moveToHeader = () => utils.moveToElement(page.locator('header'));
+  const { moveToHeader } = utils;
 
   const range = async () =>
     Promise.all(
