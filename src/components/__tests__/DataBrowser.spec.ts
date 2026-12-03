@@ -57,14 +57,14 @@ describe('DataBrowser panels', () => {
       const dicom = useDICOMStore();
       const panels = mountPanels();
       for (const patient of ['patient', 'other']) {
-        dicom.patientInfo[patient] = {
+        dicom.patientInfo.set(patient, {
           PatientID: patient,
           PatientName: patient,
           PatientBirthDate: '',
           PatientSex: '',
-        };
-        dicom.patientStudies[patient] = [patient];
-        dicom.studyVolumes[patient] = [`${patient}-volume`];
+        });
+        dicom.patientStudies.set(patient, [patient]);
+        dicom.studyVolumes.set(patient, [`${patient}-volume`]);
       }
       await nextTick();
       expect([...panels.open()].sort()).toEqual(['other', 'patient']);
@@ -72,18 +72,18 @@ describe('DataBrowser panels', () => {
 
       const study = target === 'new study' ? 'study-2' : 'patient';
       if (target === 'new study') {
-        dicom.patientStudies.patient.push(study);
-        dicom.studyVolumes[study] = [];
+        dicom.patientStudies.get('patient')!.push(study);
+        dicom.studyVolumes.set(study, []);
       }
-      dicom.studyVolumes[study].push('volume-2');
+      dicom.studyVolumes.get(study)!.push('volume-2');
       await nextTick();
       expect(panels.open()).toEqual(['patient']);
 
-      dicom.studyVolumes[study].push('volume-3');
+      dicom.studyVolumes.get(study)!.push('volume-3');
       await nextTick();
       expect(panels.open()).toEqual(['patient']);
       await panels.collapse();
-      dicom.studyVolumes[study].pop();
+      dicom.studyVolumes.get(study)!.pop();
       await nextTick();
       expect(panels.open()).toEqual([]);
     }

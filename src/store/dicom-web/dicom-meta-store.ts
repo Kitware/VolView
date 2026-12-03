@@ -22,15 +22,17 @@ interface State {
   // volume invalidation information
   needsRebuild: Record<string, boolean>;
 
+  // Maps, since patient and study keys are header text that can name an
+  // Object member.
   // patientKey -> patient info
-  patientInfo: Record<string, PatientInfo>;
+  patientInfo: Map<string, PatientInfo>;
   // patientKey -> array of studyKeys
-  patientStudies: Record<string, string[]>;
+  patientStudies: Map<string, string[]>;
 
   // studyKey -> study info
-  studyInfo: Record<string, StudyInfo>;
+  studyInfo: Map<string, StudyInfo>;
   // studyKey -> array of volumeKeys
-  studyVolumes: Record<string, string[]>;
+  studyVolumes: Map<string, string[]>;
 
   // volumeKey -> volume info
   volumeInfo: Record<string, VolumeInfoForUi>;
@@ -46,7 +48,7 @@ interface State {
   // volumeKey -> studyKey
   volumeStudy: Record<string, string>;
   // studyKey -> patientKey
-  studyPatient: Record<string, string>;
+  studyPatient: Map<string, string>;
 }
 
 // The index has no slot for a series without its study, or an instance
@@ -57,16 +59,16 @@ const hasParentUids = (info: Instance) =>
 
 export const useDicomMetaStore = defineStore('dicom-meta', {
   state: (): State => ({
-    patientInfo: {},
-    patientStudies: {},
-    studyInfo: {},
-    studyVolumes: {},
+    patientInfo: new Map(),
+    patientStudies: new Map(),
+    studyInfo: new Map(),
+    studyVolumes: new Map(),
     volumeInfo: {},
     volumeInstances: {},
     instanceInfo: {},
     instanceVolume: {},
     volumeStudy: {},
-    studyPatient: {},
+    studyPatient: new Map(),
     needsRebuild: {},
   }),
   actions: {
@@ -118,36 +120,38 @@ export const useDicomMetaStore = defineStore('dicom-meta', {
         delete this.volumeInfo[volumeKey];
         delete this.volumeStudy[volumeKey];
 
-        removeFromArray(this.studyVolumes[studyKey], volumeKey);
-        if (this.studyVolumes[studyKey].length === 0) {
+        const studyVolumes = this.studyVolumes.get(studyKey)!;
+        removeFromArray(studyVolumes, volumeKey);
+        if (studyVolumes.length === 0) {
           this.deleteStudy(studyKey);
         }
       }
     },
 
     deleteStudy(studyKey: string) {
-      if (studyKey in this.studyInfo) {
-        const patientKey = this.studyPatient[studyKey];
-        delete this.studyInfo[studyKey];
-        delete this.studyPatient[studyKey];
+      if (this.studyInfo.has(studyKey)) {
+        const patientKey = this.studyPatient.get(studyKey)!;
+        this.studyInfo.delete(studyKey);
+        this.studyPatient.delete(studyKey);
 
-        delete this.studyVolumes[studyKey];
+        this.studyVolumes.delete(studyKey);
 
-        removeFromArray(this.patientStudies[patientKey], studyKey);
-        if (this.patientStudies[patientKey].length === 0) {
+        const patientStudies = this.patientStudies.get(patientKey)!;
+        removeFromArray(patientStudies, studyKey);
+        if (patientStudies.length === 0) {
           this.deletePatient(patientKey);
         }
       }
     },
 
     deletePatient(patientKey: string) {
-      if (patientKey in this.patientInfo) {
-        delete this.patientInfo[patientKey];
+      if (this.patientInfo.has(patientKey)) {
+        this.patientInfo.delete(patientKey);
 
-        [...this.patientStudies[patientKey]].forEach((studyKey) =>
+        [...this.patientStudies.get(patientKey)!].forEach((studyKey) =>
           this.deleteStudy(studyKey)
         );
-        delete this.patientStudies[patientKey];
+        this.patientStudies.delete(patientKey);
       }
     },
 
@@ -158,17 +162,17 @@ export const useDicomMetaStore = defineStore('dicom-meta', {
       instance: InstanceInfo
     ) {
       const patientKey = patient.PatientID;
-      if (patientKey && !(patientKey in this.patientInfo)) {
-        this.patientInfo[patientKey] = patient;
-        this.patientStudies[patientKey] = [];
+      if (patientKey !== '' && !this.patientInfo.has(patientKey)) {
+        this.patientInfo.set(patientKey, patient);
+        this.patientStudies.set(patientKey, []);
       }
 
       const studyKey = study.StudyInstanceUID;
-      if (studyKey && !(studyKey in this.studyInfo)) {
-        this.studyInfo[studyKey] = study;
-        this.studyVolumes[studyKey] = [];
-        this.studyPatient[studyKey] = patientKey;
-        this.patientStudies[patientKey].push(studyKey);
+      if ((studyKey ?? '') !== '' && !this.studyInfo.has(studyKey)) {
+        this.studyInfo.set(studyKey, study);
+        this.studyVolumes.set(studyKey, []);
+        this.studyPatient.set(studyKey, patientKey);
+        this.patientStudies.get(patientKey)!.push(studyKey);
       }
 
       const volumeKey = volume.VolumeID;
@@ -176,7 +180,7 @@ export const useDicomMetaStore = defineStore('dicom-meta', {
         this.volumeInfo[volumeKey] = volume;
         this.volumeInstances[volumeKey] = [];
         this.volumeStudy[volumeKey] = studyKey;
-        this.studyVolumes[studyKey].push(volumeKey);
+        this.studyVolumes.get(studyKey)!.push(volumeKey);
       }
 
       const instanceKey = instance.SopInstanceUID;
@@ -191,7 +195,7 @@ export const useDicomMetaStore = defineStore('dicom-meta', {
       // Clean orphaned patients. Anonymous Patient loses its only study
       // when slices are loaded with full DICOM tags. Study was anonymous
       // because url deep linked into a study
-      Object.entries(this.patientStudies).forEach(([key, studies]) => {
+      [...this.patientStudies].forEach(([key, studies]) => {
         if (studies.length === 0) {
           this.deletePatient(key);
         }

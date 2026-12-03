@@ -16,7 +16,7 @@ export default defineComponent({
     dicomWebStore.fetchDicomsOnce();
 
     const patients = computed(() =>
-      Object.values(dicomWebMeta.patientInfo)
+      [...dicomWebMeta.patientInfo.values()]
         .map((info) => ({
           key: info.PatientID,
           name: info.PatientName,
