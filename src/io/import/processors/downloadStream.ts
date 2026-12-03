@@ -8,7 +8,6 @@ import { ensureError } from '@/src/utils';
  * Input: { uriSrc }
  * Output: { fileSrc, uriSrc }
  *
- * Provides optional caching if the execution context provides a cache.
  * @param dataSource
  * @returns
  */
@@ -16,7 +15,8 @@ const downloadStream: ImportHandler = async (dataSource) => {
   if (dataSource.type !== 'uri') return Skip;
   if (!dataSource.fetcher) return Skip;
 
-  const { fetcher } = dataSource;
+  // Provenance lives as long as the dataset, and the fetcher caches every byte.
+  const { fetcher, ...provenance } = dataSource;
   await fetcher.connect();
 
   try {
@@ -30,7 +30,7 @@ const downloadStream: ImportHandler = async (dataSource) => {
         type: 'file',
         file,
         fileType: file.type,
-        parent: dataSource,
+        parent: provenance,
       },
     ]);
   } catch (err) {
