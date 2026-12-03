@@ -90,6 +90,12 @@ function mergeCollectionSources(
   return { type: 'collection', sources: merged };
 }
 
+// Saving a local archive whole would also save members the user deleted.
+const parentToSave = ({ parent }: DataSource) =>
+  parent?.type === 'archive' && !isRemoteDataSource(parent)
+    ? undefined
+    : parent;
+
 function createIdGenerator() {
   let nextId = 1;
   return () => nextId++;
@@ -111,9 +117,9 @@ function serializeLoadedData(loadedDataSources: Array<LoadedData>) {
     // don't need to serialize all parents, just the ones that are necessary.
     const { type } = ds;
     if (type === 'file') {
-      // file derives from the parent. Just return the serialized parent.
-      if (ds.parent) {
-        return serializeDataSource(ds.parent);
+      const parent = parentToSave(ds);
+      if (parent !== undefined) {
+        return serializeDataSource(parent);
       }
 
       const id = nextId();
