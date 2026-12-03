@@ -43,7 +43,7 @@ import openUriStream from '@/src/io/import/processors/openUriStream';
 import downloadStream from '@/src/io/import/processors/downloadStream';
 import handleDicomStream from '@/src/io/import/processors/handleDicomStream';
 import { FILE_EXT_TO_MIME } from '@/src/io/mimeTypes';
-import { asyncSelect } from '@/src/utils/asyncSelect';
+import { settledQueue } from '@/src/utils/settledQueue';
 import { evaluateChain, Skip } from '@/src/utils/evaluateChain';
 import { ensureError, partition } from '@/src/utils';
 import { Chunk } from '@/src/core/streaming/chunk';
@@ -147,15 +147,19 @@ async function processImportQueue(
   const stateFileSetups: StateFileSetupResult[] = [];
   const results: ImportDataSourcesResult[] = [];
 
+  const queue = settledQueue<ImportResult>();
   const enqueue = (sources: DataSource[]) =>
     sources
       .filter((src) => !shouldSkipImportSource(src))
-      .map((src) => ({
-        promise: evaluateChain(src, handlers, importContext),
-        source: src,
-      }));
+      .forEach((src) =>
+        queue.add(
+          evaluateChain(src, handlers, importContext).catch((err) =>
+            asErrorResult(err, src)
+          )
+        )
+      );
 
-  let queue = enqueue(dataSources);
+  enqueue(dataSources);
 
   const enqueueChildren = (sources: DataSource[]) => {
     const [chunks, otherSources] = partition(
@@ -163,15 +167,10 @@ async function processImportQueue(
       sources
     );
     chunkSources.push(...chunks);
-    queue.push(...enqueue(otherSources));
+    enqueue(otherSources);
   };
 
-  while (queue.length) {
-    const { index } = await asyncSelect(queue.map((item) => item.promise));
-    const { promise, source } = queue[index];
-    const result = await promise.catch((err) => asErrorResult(err, source));
-    queue = queue.filter((_, i) => i !== index);
-
+  for await (const result of queue.drain()) {
     switch (result.type) {
       case 'stateFileSetup':
         stateFileSetups.push(result);
