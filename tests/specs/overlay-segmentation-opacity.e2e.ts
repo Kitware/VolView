@@ -24,7 +24,7 @@ test.describe('Overlay opacity with segmentation', () => {
     await expect(
       page.locator('[data-testid="layer-opacity-slider"] [role="slider"]')
     ).toHaveAttribute('aria-valuenow', '0.99');
-    await utils.moveToElement(page.locator('header'));
+    await utils.moveToHeader();
     await page.evaluate(async () => {
       const transitions = document
         .getAnimations()
@@ -72,7 +72,7 @@ test.describe('Overlay opacity with segmentation', () => {
     await expect(
       page.locator('[data-testid="layer-opacity-slider"] input')
     ).toHaveValue('1');
-    await utils.moveToElement(page.locator('header'));
+    await utils.moveToHeader();
     // At full opacity the white base contributes nothing. Requiring the
     // background's green and blue channels to reach zero excludes a stale
     // 99% frame, even when the controls update before the next render.

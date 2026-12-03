@@ -125,7 +125,7 @@ async function setOpacity(page: Page, utils: Utils, percent: number) {
   await expect(
     page.locator('[data-testid="layer-opacity-slider"] [role="slider"]')
   ).toHaveAttribute('aria-valuenow', String(percent / 100));
-  await utils.moveToElement(page.locator('header'));
+  await utils.moveToHeader();
 }
 
 test.describe('Transparent overlay background', () => {
@@ -249,7 +249,7 @@ test.describe('Transparent overlay background', () => {
     await scrollToggle();
     await toggle.click();
     await expect(toggle).toBeChecked();
-    await utils.moveToElement(page.locator('header'));
+    await utils.moveToHeader();
     await expect
       .poll(
         async () =>
@@ -269,7 +269,7 @@ test.describe('Transparent overlay background', () => {
     await scrollToggle();
     await toggle.click();
     await expect(toggle).not.toBeChecked();
-    await utils.moveToElement(page.locator('header'));
+    await utils.moveToHeader();
     await expect
       .poll(
         async () =>

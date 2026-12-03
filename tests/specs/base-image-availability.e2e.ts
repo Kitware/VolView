@@ -26,7 +26,7 @@ async function expectCineVisibility(
   visible: boolean,
   count: number
 ) {
-  await utils.moveToElement(page.locator('header'));
+  await utils.moveToHeader();
   await expect
     .poll(
       async () => {

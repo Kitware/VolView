@@ -119,7 +119,7 @@ async function reversibleStep(
   await decrease.click();
   await expectEndpoint(page, [prefix, endpoint], original, step / 10000);
   await field.click();
-  await utils.moveToElement(page.locator('header'));
+  await utils.moveToHeader();
   expect(await opacityOf(page, `${prefix}-${endpoint}-increase`)).toBe(1);
   await page.keyboard.press('ArrowUp');
   await expectEndpoint(page, [prefix, endpoint], original + step, step / 10000);

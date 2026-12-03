@@ -28,7 +28,7 @@ const waitForColors = async (
   matches: (counts: Counts) => boolean,
   message: string
 ) => {
-  await utils.moveToElement(page.locator('header'));
+  await utils.moveToHeader();
   await utils.waitForModuleTransitions();
   await waitForTransitions(
     page.locator('[data-testid~="vtk-two-view"]').first()

@@ -90,7 +90,7 @@ const createPetCtSteps = ({ page, volview, utils, scratch }: PetCtFixtures) => {
       page.locator('[data-testid="layer-range-max"] input')
     ).toBeEnabled();
     await utils.waitForModuleTransitions();
-    await utils.moveToElement(page.locator('header'));
+    await utils.moveToHeader();
     await expect
       .poll(async () => (await captureAxialPixels()).colored > 1000, {
         message: 'Expected the sample to display PET over CT',
@@ -129,7 +129,7 @@ const createPetCtSteps = ({ page, volview, utils, scratch }: PetCtFixtures) => {
       element.scrollIntoView({ block: 'center', behavior: 'instant' })
     );
     await coolToWarm.click();
-    await utils.moveToElement(page.locator('header'));
+    await utils.moveToHeader();
     await expect
       .poll(
         async () => {
@@ -148,7 +148,7 @@ const createPetCtSteps = ({ page, volview, utils, scratch }: PetCtFixtures) => {
       page.locator('[data-testid="layer-range-max"] input'),
       narrowedMaximum
     );
-    await utils.moveToElement(page.locator('header'));
+    await utils.moveToHeader();
     await expect(
       page.locator('[data-testid="layer-range-min"] input')
     ).toHaveAttribute('title', minimum);
@@ -232,7 +232,7 @@ const createPetCtSteps = ({ page, volview, utils, scratch }: PetCtFixtures) => {
     await expect(
       page.locator('[data-testid="layer-opacity-slider"] [role="slider"]')
     ).toHaveAttribute('aria-valuenow', '0.5');
-    await utils.moveToElement(page.locator('header'));
+    await utils.moveToHeader();
     await expect
       .poll(
         async () => {
@@ -349,7 +349,7 @@ test.describe('PET/CT sample', () => {
     await expect(page.locator('[data-testid="layer-colormap"]')).toContainText(
       'DICOM Hot Iron'
     );
-    await utils.moveToElement(page.locator('header'));
+    await utils.moveToHeader();
     await expect
       .poll(async () => (await pet.captureAxialPixels()).colored > 1000, {
         message: 'Expected the URL collection to display PET over CT',
@@ -529,7 +529,7 @@ test.describe('PET/CT sample', () => {
     await expect(
       page.locator('[data-testid="layer-opacity-slider"] [role="slider"]')
     ).toHaveAttribute('aria-valuenow', '0.5');
-    await utils.moveToElement(page.locator('header'));
+    await utils.moveToHeader();
     await expect
       .poll(
         async () => {

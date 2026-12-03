@@ -74,7 +74,7 @@ const omitSavedAppearance = async (scratch: Scratch, filePath: string) => {
 };
 
 const clearTransientUI = async ({ page, utils }: Fixtures) => {
-  await utils.moveToElement(page.locator('header'));
+  await utils.moveToHeader();
   await expect(page.locator('.Vue-Toastification__toast')).toHaveCount(0);
 };
 

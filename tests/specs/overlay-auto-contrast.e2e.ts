@@ -30,9 +30,6 @@ const appliedRange = async (page: Page) =>
 const pixels = (utils: Utils) =>
   utils.capture2DViewScreenshotMetrics('overlay-auto-contrast.png');
 
-const moveToHeader = (page: Page, utils: Utils) =>
-  utils.moveToElement(page.locator('header'));
-
 async function openContrast(page: Page) {
   const trigger = layer(page).locator('[data-testid="layer-contrast"]');
   await trigger.evaluate((element) =>
@@ -227,7 +224,7 @@ test.describe('Overlay automatic contrast', () => {
     await chooseContrast(page, 'FullRange');
     const widths: number[] = [];
     for (const choice of ['LowContrast', 'MediumContrast', 'HighContrast']) {
-      await moveToHeader(page, utils);
+      await utils.moveToHeader();
       const before = await pixels(utils);
       await chooseContrast(page, choice);
       const [min, max] = await appliedRange(page);
@@ -236,7 +233,7 @@ test.describe('Overlay automatic contrast', () => {
       expect(max).toBeLessThanOrEqual(1000);
       expect(max).toBeGreaterThan(min);
       widths.push(max - min);
-      await moveToHeader(page, utils);
+      await utils.moveToHeader();
       await expect
         .poll(
           async () => {
@@ -306,7 +303,7 @@ test.describe('Overlay automatic contrast', () => {
         .evaluate(borderRadius)
     );
     await expect(visibility(page).locator('.mdi-eye')).toBeAttached();
-    await moveToHeader(page, utils);
+    await utils.moveToHeader();
     const shown = await pixels(utils);
     await visibility(page).evaluate((element) =>
       element.scrollIntoView({ block: 'center', behavior: 'instant' })
@@ -316,7 +313,7 @@ test.describe('Overlay automatic contrast', () => {
       useInnerText: true,
     });
     await expect(visibility(page).locator('.mdi-eye-off')).toBeAttached();
-    await moveToHeader(page, utils);
+    await utils.moveToHeader();
     await expect
       .poll(async () => {
         const hidden = await pixels(utils);
@@ -328,7 +325,7 @@ test.describe('Overlay automatic contrast', () => {
       .toBe(true);
     expect(await unrelatedSettings(page)).toEqual(unchanged);
     await visibility(page).click();
-    await moveToHeader(page, utils);
+    await utils.moveToHeader();
     await expect
       .poll(async () => {
         const restored = await pixels(utils);
@@ -372,13 +369,13 @@ test.describe('Overlay automatic contrast', () => {
       useInnerText: true,
     });
     expect(await unrelatedSettings(page)).toEqual(unchanged);
-    await moveToHeader(page, utils);
+    await utils.moveToHeader();
     const hidden = await pixels(utils);
     await visibility(page).click();
     await expect(visibility(page)).toContainText('HIDE', {
       useInnerText: true,
     });
-    await moveToHeader(page, utils);
+    await utils.moveToHeader();
     await expect
       .poll(async () => {
         const restored = await pixels(utils);

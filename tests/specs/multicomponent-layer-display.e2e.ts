@@ -130,7 +130,7 @@ const createColorHelpers = ({
     selector = '[data-testid~="vtk-two-view"]',
     absentColors: number[][] = []
   ) {
-    await utils.moveToElement(page.locator('header'));
+    await utils.moveToHeader();
     await expect
       .poll(
         async () => {

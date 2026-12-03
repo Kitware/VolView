@@ -125,6 +125,19 @@ export const createUtils = (page: Page, scratch: Scratch) => {
     );
   };
 
+  /**
+   * Parks the pointer on the header and waits for closing tooltips to fade.
+   * Open tooltips are left alone: one held by keyboard focus never closes.
+   */
+  const moveToHeader = async () => {
+    await moveToElement(page.locator('header'));
+    await expect(
+      page.locator(
+        '.v-tooltip:not(.v-overlay--active) .v-overlay__content:visible'
+      )
+    ).toHaveCount(0);
+  };
+
   const selectLayout = async (
     name: string,
     count2D: number,
@@ -321,6 +334,7 @@ export const createUtils = (page: Page, scratch: Scratch) => {
     capture2DViewScreenshotMetrics,
     waitForModuleTransitions,
     moveToElement,
+    moveToHeader,
     selectLayout,
     showObliqueLayout,
     showInAllViews,

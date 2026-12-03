@@ -24,7 +24,7 @@ const createBaseHelpers = ({
     page.locator(`[data-testid="base-image-range-${endpoint}"] input`);
   const handle = (endpoint: 'min' | 'max' | 'center') =>
     page.locator(`[data-testid="base-image-range-${endpoint}-handle"]`);
-  const moveToHeader = () => utils.moveToElement(page.locator('header'));
+  const { moveToHeader } = utils;
   const activeMenu = () => page.locator('.v-menu.v-overlay--active').first();
   const menuLabel = (label: string) =>
     activeMenu().locator('label', { hasText: exactText(label) });

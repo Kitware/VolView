@@ -112,7 +112,7 @@ const createSceneHelpers = ({
     if (!box) throw new Error('The projection canvas is not on screen');
     for (let step = 0; step < 3; step++)
       await oct.dragContrast(canvas, 0, -Math.round(box.height * 0.3));
-    await utils.moveToElement(page.locator('header'));
+    await utils.moveToHeader();
   }
 
   async function expectAutomaticWindow(
