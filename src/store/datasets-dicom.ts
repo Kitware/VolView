@@ -1,20 +1,39 @@
 import { defineStore } from 'pinia';
-import { Image } from 'itk-wasm';
-import * as DICOM from '@/src/io/dicom';
-import { Chunk } from '@/src/core/streaming/chunk';
+import {
+  allocateVolume,
+  memberLoaded,
+  type Volume,
+} from '@/src/dicom/core/volume/allocateVolume';
+import {
+  emptyRegistry,
+  forgetCollection,
+  registerInstances,
+  restoreMembers,
+  type InstanceCollectionUpdate,
+  type RegistryState,
+} from '@/src/dicom/core/collections/instanceRegistry';
+import {
+  getDatasetModality,
+  getDatasetText,
+} from '@/src/dicom/core/metadata/datasetAccess';
+import { seriesKeyOf } from '@/src/dicom/core/collections/instanceFacts';
+import { Tags } from '@/src/dicom/core/metadata/dicomTags';
+import { getFrameTag } from '@/src/dicom/core/metadata/functionalGroups';
+import { trimDicomPadding } from '@/src/dicom/core/utils';
+import { frameCount } from '@/src/dicom/core/pixels/pixelDecoder';
+import type { DicomDataset } from '@/src/dicom/core/metadata/dicomDataset';
+import type { Instance } from '@/src/dicom/core/instance/readInstance';
 import { useImageCacheStore } from '@/src/store/image-cache';
-import DicomChunkImage from '@/src/core/streaming/dicomChunkImage';
+import DicomVolumeImage from '@/src/core/streaming/dicomVolumeImage';
 import DicomCineImage from '@/src/core/cine/DicomCineImage';
-import { parseCineDicom } from '@/src/core/cine/parseCineDicom';
-import { isUltrasoundMultiframeSopClass, Tags } from '@/src/core/dicomTags';
-import { removeFromArray } from '../utils';
+import { isCineInstance, readCineHeader } from '@/src/core/cine/cineInstance';
+import { surfaceWarning } from '@/src/store/messages';
+import { viewedSlice } from '@/src/store/dicom-viewed-slice';
+import { ensureError, removeFromArray } from '../utils';
+import { groupBy } from '@/src/dicom/core/collections/groupBy';
 
 export const ANONYMOUS_PATIENT = 'Anonymous';
 export const ANONYMOUS_PATIENT_ID = 'ANONYMOUS';
-
-export function imageCacheMultiKey(offset: number, asThumbnail: boolean) {
-  return `${offset}!!${asThumbnail}`;
-}
 
 export type VolumeKeys = {
   patientKey: string;
@@ -47,18 +66,16 @@ export type VolumeInfo = {
   SeriesDescription: string;
   WindowLevel: string;
   WindowWidth: string;
+  PhotometricInterpretation: string;
+  // Names the scan a split volume was separated out as ('acquisition 2',
+  // 'phase 3, echo 1'). Absent on volumes that were not split.
+  splitLabel?: string;
   // For 'cine', NumberOfSlices is the frame count. Optional for back-compat
   // with saved state that predates the field.
   kind?: 'volume' | 'cine';
 };
 
 type State = {
-  // volumeKey -> imageCacheMultiKey -> ITKImage
-  sliceData: Record<string, Record<string, Image>>;
-
-  // volume invalidation information
-  needsRebuild: Record<string, boolean>;
-
   // Maps, since patient and study keys are header text that can name an
   // Object member.
   // patientKey -> patient info
@@ -86,29 +103,21 @@ type State = {
  * @param name
  * @returns string
  */
-const cleanupName = (name: string) => {
-  return name.trim().replace(/\s+/g, ' ');
+const cleanupName = (name: string | undefined) => {
+  return (name ?? '').trim().replace(/\s+/g, ' ');
 };
 
 export const getDisplayName = (info: VolumeInfo) => {
-  return (
-    cleanupName(info.SeriesDescription || info.SeriesNumber || '') ||
-    info.SeriesInstanceUID
-  );
+  const name =
+    cleanupName(info.SeriesDescription || info.SeriesNumber) ||
+    info.SeriesInstanceUID ||
+    'Unnamed series';
+  return info.splitLabel ? `${name} (${info.splitLabel})` : name;
 };
 
-export function isCineChunkGroup(chunks: Chunk[]): boolean {
-  if (chunks.length !== 1) return false;
-  const meta = chunks[0].metadata;
-  if (!meta) return false;
-  const lookup = Object.fromEntries(meta);
-  const sopClass = lookup[Tags.SOPClassUID] ?? '';
-  const numberOfFrames = parseInt(
-    (lookup[Tags.NumberOfFrames] ?? '0').trim(),
-    10
-  );
-  return isUltrasoundMultiframeSopClass(sopClass) && numberOfFrames > 1;
-}
+/** Orders volume ids so the split values they hold compare as numbers. */
+export const compareVolumeIds = (a: string, b: string) =>
+  a.localeCompare(b, undefined, { numeric: true });
 
 export const getWindowLevels = (info: VolumeInfo) => {
   const { WindowWidth, WindowLevel } = info;
@@ -137,9 +146,335 @@ export const getWindowLevels = (info: VolumeInfo) => {
   return widths.map((width, i) => ({ width, level: levels[i] }));
 };
 
+type Warn = (title: string, details: string) => void;
+
+export type ImportInstancesDeps = {
+  createImage?: (id: string) => DicomVolumeImage;
+  /** Tells the user what an import changed or could not load soundly. */
+  warn?: Warn;
+  /** The members of each volume a restored session saved, kept apart as saved. */
+  savedVolumes?: Instance[][];
+};
+
+export type ImportInstancesResult = {
+  // Collection ID to every member the collection now holds, not just the
+  // ones this batch brought.
+  volumes: Record<string, Instance[]>;
+  // Collection ID to the copy of each member its image reads. A kept image
+  // reads its own copies, not those the batch brought.
+  reads: Record<string, readonly Instance[]>;
+  // What did not commit: the batch's instances of each series that failed.
+  failures: { error: Error; instances: Instance[] }[];
+};
+
+type DatabaseRecord = {
+  patient: PatientInfo;
+  study: StudyInfo;
+  volume: VolumeInfo;
+  // What the planner wants the user told about this collection.
+  warnings: string[];
+};
+
+/**
+ * One collection's next value, computed before any store is touched. `keep`
+ * is a collection already shown as it is planned, with `clip` naming a copy
+ * that a cine clip which has not loaded reads instead; `fill` gives a DICOM
+ * image its new volume or SEG object.
+ */
+type Candidate = { id: string; record: DatabaseRecord } & (
+  | { kind: 'keep'; clip?: Instance }
+  | { kind: 'cine'; image: DicomCineImage }
+  | {
+      kind: 'dicom';
+      shown: DicomVolumeImage | undefined;
+      fill: (image: DicomVolumeImage) => void;
+    }
+);
+
+// Trimmed, so a clip and a volume of one study share their patient key.
+const describeSeries = (dataset: DicomDataset) => ({
+  patient: {
+    PatientID: getDatasetText(dataset, Tags.PatientID),
+    PatientName: getDatasetText(dataset, Tags.PatientName),
+    PatientBirthDate: getDatasetText(dataset, Tags.PatientBirthDate),
+    PatientSex: getDatasetText(dataset, Tags.PatientSex),
+  },
+  study: {
+    StudyID: getDatasetText(dataset, Tags.StudyID),
+    StudyInstanceUID: getDatasetText(dataset, Tags.StudyInstanceUID),
+    StudyDate: getDatasetText(dataset, Tags.StudyDate),
+    StudyTime: getDatasetText(dataset, Tags.StudyTime),
+    AccessionNumber: getDatasetText(dataset, Tags.AccessionNumber),
+    StudyDescription: getDatasetText(dataset, Tags.StudyDescription),
+  },
+  series: {
+    Modality: getDatasetText(dataset, Tags.Modality),
+    SeriesInstanceUID: getDatasetText(dataset, Tags.SeriesInstanceUID),
+    SeriesNumber: getDatasetText(dataset, Tags.SeriesNumber),
+    SeriesDescription: getDatasetText(dataset, Tags.SeriesDescription),
+  },
+});
+
+const frameText = (dataset: DicomDataset, tag: string) =>
+  trimDicomPadding(getFrameTag(dataset, tag) ?? '');
+
+const volumeRecord = ({
+  id,
+  members,
+  collection,
+}: InstanceCollectionUpdate): DatabaseRecord => {
+  const { dataset } = members[0];
+  const { patient, study, series } = describeSeries(dataset);
+  return {
+    patient,
+    study,
+    volume: {
+      NumberOfSlices: members.reduce(
+        (sum, member) => sum + frameCount(member.dataset),
+        0
+      ),
+      VolumeID: id,
+      ...series,
+      WindowLevel: frameText(dataset, Tags.WindowLevel),
+      WindowWidth: frameText(dataset, Tags.WindowWidth),
+      PhotometricInterpretation: getDatasetText(
+        dataset,
+        Tags.PhotometricInterpretation
+      ),
+      ...(collection.label === undefined
+        ? {}
+        : { splitLabel: collection.label }),
+      kind: 'volume',
+    },
+    warnings: collection.warnings,
+  };
+};
+
+const cineRecord = (
+  id: string,
+  clip: Instance,
+  numberOfFrames: number
+): DatabaseRecord => {
+  const { patient, study, series } = describeSeries(clip.dataset);
+  return {
+    patient,
+    study,
+    volume: {
+      NumberOfSlices: numberOfFrames,
+      VolumeID: id,
+      ...series,
+      WindowLevel: '',
+      WindowWidth: '',
+      PhotometricInterpretation: getDatasetText(
+        clip.dataset,
+        Tags.PhotometricInterpretation
+      ),
+      kind: 'cine',
+    },
+    warnings: [],
+  };
+};
+
+// A SEG object's pixels are labels rather than an image.
+const isSegmentation = ({ members }: InstanceCollectionUpdate) =>
+  getDatasetModality(members[0].dataset) === 'SEG';
+
+const cineMember = (update: InstanceCollectionUpdate) =>
+  !isSegmentation(update) &&
+  update.members.length === 1 &&
+  isCineInstance(update.members[0])
+    ? update.members[0]
+    : undefined;
+
+function cineCandidate(id: string, clip: Instance): Candidate {
+  const header = readCineHeader(clip);
+  const record = cineRecord(id, clip, header.numberOfFrames);
+  return { kind: 'cine', id, record, image: new DicomCineImage(clip, header) };
+}
+
+function keptClipCandidate(
+  update: InstanceCollectionUpdate,
+  image: DicomCineImage
+): Candidate {
+  const { id, members } = update;
+  const clip = cineMember(update);
+  return {
+    kind: 'keep',
+    id,
+    record: cineRecord(id, members[0], image.getNumberOfFrames()),
+    ...(clip && !image.isLoaded() ? { clip } : {}),
+  };
+}
+
+function fillFor(update: InstanceCollectionUpdate, previous?: Volume) {
+  if (isSegmentation(update))
+    return (image: DicomVolumeImage) =>
+      image.setSegmentation(update.members[0]);
+  const volume = allocateVolume(update, previous);
+  return (image: DicomVolumeImage) => image.setVolume(volume);
+}
+
+// A copy supplied again matters only where its content has not loaded, so a
+// loaded image is left as it is.
+const resuppliesUnloaded = (
+  image: DicomVolumeImage,
+  members: readonly Instance[]
+) => {
+  const volume = image.getVolume();
+  if (!volume)
+    return !image.isLoaded() && members[0] !== image.getInstances()[0];
+  return members.some(
+    (member, index) =>
+      member !== volume.members[index] && !memberLoaded(volume, index)
+  );
+};
+
+/** The next value of one planned collection. Pure apart from reading the cache. */
+function planCandidate(update: InstanceCollectionUpdate): Candidate {
+  const { id } = update;
+  const cached = useImageCacheStore().imageById[id];
+  // A shown image keeps its kind, whichever encoding a copy arrives in.
+  if (cached instanceof DicomCineImage)
+    return keptClipCandidate(update, cached);
+  const clip = cached ? undefined : cineMember(update);
+  if (clip) return cineCandidate(id, clip);
+  const record = volumeRecord(update);
+  const shown = cached instanceof DicomVolumeImage ? cached : undefined;
+  if (
+    cached &&
+    update.unchanged &&
+    !(shown && resuppliesUnloaded(shown, update.members))
+  )
+    return { kind: 'keep', id, record };
+  return {
+    kind: 'dicom',
+    id,
+    record,
+    shown,
+    fill: fillFor(update, shown?.getVolume()),
+  };
+}
+
+type CommitTarget = {
+  _updateDatabase: (
+    patient: PatientInfo,
+    study: StudyInfo,
+    volume: VolumeInfo
+  ) => void;
+};
+
+const UNSOUND_TITLE = 'A DICOM series did not load as one sound volume';
+
+// What each volume was last warned about, kept outside reactive state like
+// the registry below, so a re-import raises only what is new.
+const warned = new WeakMap<object, Map<string, ReadonlySet<string>>>();
+
+/** The volume's warnings it was not warned about last time, now recorded. */
+function unwarned(store: object, id: string, warnings: string[]) {
+  const byVolume = warned.get(store) ?? new Map<string, ReadonlySet<string>>();
+  warned.set(store, byVolume);
+  const before = byVolume.get(id);
+  byVolume.set(id, new Set(warnings));
+  return warnings.filter((warning) => !before?.has(warning));
+}
+
+/**
+ * The planner's and the allocation's warnings about a volume, keyed without
+ * its name, which a later import of the series may change.
+ */
+const volumeNotices = (warnings: string[], image: unknown, name: string) => [
+  ...warnings.map((warning) => ({
+    key: warning,
+    title: UNSOUND_TITLE,
+    details: `${name} ${warning}`,
+  })),
+  ...(image instanceof DicomVolumeImage
+    ? (image.getVolume()?.warnings ?? [])
+    : []
+  ).map(([title, details]) => ({
+    key: `${title}\n${details}`,
+    title,
+    details: `${name}: ${details}`,
+  })),
+];
+
+/** Puts a candidate's image in the cache, reusing the one it replaces. */
+function showCandidate(
+  candidate: Exclude<Candidate, { kind: 'keep' }>,
+  { createImage }: Required<ImportInstancesDeps>
+) {
+  const cache = useImageCacheStore();
+  const { id } = candidate;
+  if (candidate.kind === 'cine') {
+    cache.addProgressiveImage(candidate.image, { id });
+    return candidate.image;
+  }
+  const image = candidate.shown ?? createImage(id);
+  candidate.fill(image);
+  if (candidate.shown) image.startLoad();
+  else cache.addProgressiveImage(image, { id });
+  return image;
+}
+
+function commitCandidate(
+  store: CommitTarget,
+  candidate: Candidate,
+  context: Required<ImportInstancesDeps>
+) {
+  const { patient, study, volume, warnings } = candidate.record;
+  const name = getDisplayName(volume);
+  store._updateDatabase(patient, study, volume);
+  const image =
+    candidate.kind === 'keep'
+      ? useImageCacheStore().imageById[candidate.id]
+      : showCandidate(candidate, context);
+  const notices = volumeNotices(warnings, image, name);
+  const keys = notices.map(({ key }) => key);
+  const fresh = new Set(unwarned(store, candidate.id, keys));
+  notices.forEach(({ key, title, details }) => {
+    if (fresh.has(key)) context.warn(title, details);
+  });
+  image?.setName(name);
+  // Only a resupplied clip has new bytes to read; restarting any other kept
+  // image would re-read what already failed.
+  if (
+    candidate.kind === 'keep' &&
+    candidate.clip &&
+    image instanceof DicomCineImage
+  ) {
+    image.resupply(candidate.clip);
+    image.startLoad();
+  }
+}
+
+const reportConflicts = (uids: string[], warn: Warn) => {
+  if (uids.length === 0) return;
+  warn(
+    'DICOM instances share an identifier',
+    'Files with conflicting metadata reuse SOP Instance UID(s): ' +
+      uids.join(', ') +
+      '. Only the first copy was retained. Check the source files before saving the session.'
+  );
+};
+
+// A kept image goes on reading its own instances, so the registry holds no
+// copy the batch brought for it.
+const keptInstances = (candidate: Candidate) => {
+  if (candidate.kind !== 'keep') return [];
+  const image = useImageCacheStore().imageById[candidate.id];
+  if (image instanceof DicomVolumeImage) return image.getInstances();
+  return image instanceof DicomCineImage && !candidate.clip
+    ? [image.getInstance()]
+    : [];
+};
+
+// Kept outside reactive state: a fresh pinia plans from nothing.
+const registries = new WeakMap<object, RegistryState>();
+
+const registryOf = (store: object) => registries.get(store) ?? emptyRegistry;
+
 export const useDICOMStore = defineStore('dicom', {
   state: (): State => ({
-    sliceData: {},
     patientInfo: new Map(),
     patientStudies: new Map(),
     studyInfo: new Map(),
@@ -147,138 +482,82 @@ export const useDICOMStore = defineStore('dicom', {
     volumeInfo: {},
     volumeStudy: {},
     studyPatient: new Map(),
-    needsRebuild: {},
   }),
   actions: {
-    async importChunks(chunks: Chunk[]) {
-      const imageCacheStore = useImageCacheStore();
-
-      // split into groups
-      const chunksByVolume = await DICOM.splitAndSort(
-        chunks,
-        (chunk) => chunk.metaBlob!
-      );
-
-      await Promise.all(
-        Object.entries(chunksByVolume).map(async ([id, sortedChunks]) => {
-          if (isCineChunkGroup(sortedChunks)) {
-            const importedAsCine = await this._importCineChunk(
-              id,
-              sortedChunks[0]
-            );
-            if (importedAsCine) return;
-          }
-
-          const cachedImage = imageCacheStore.imageById[id];
-          if (cachedImage && !(cachedImage instanceof DicomChunkImage)) {
-            throw new Error(
-              `Volume ${id} is already loaded as a non-chunk progressive image; cannot re-import as a chunk volume.`
-            );
-          }
-          const image = cachedImage ?? new DicomChunkImage();
-
-          await image.addChunks(sortedChunks);
-          // Registration starts the first load; a re-import starts its own.
-          if (cachedImage) image.startLoad();
-          else imageCacheStore.addProgressiveImage(image, { id });
-
-          // update database
-          const metaPairs = image.getDicomMetadata();
-          if (!metaPairs) throw new Error('Metdata not ready');
-          const metadata = Object.fromEntries(metaPairs);
-
-          const patientInfo: PatientInfo = {
-            PatientID: metadata[Tags.PatientID],
-            PatientName: metadata[Tags.PatientName],
-            PatientBirthDate: metadata[Tags.PatientBirthDate],
-            PatientSex: metadata[Tags.PatientSex],
+    /**
+     * Plans, allocates and publishes each series of the batch in one
+     * synchronous step. A series that fails to plan or allocate fails whole,
+     * and nothing computed for a series is assigned until all of it plans.
+     */
+    importInstances(
+      instances: Instance[],
+      deps: ImportInstancesDeps = {}
+    ): ImportInstancesResult {
+      const createImage =
+        deps.createImage ??
+        ((id: string) =>
+          new DicomVolumeImage({ focus: () => viewedSlice(id) }));
+      const warn = deps.warn ?? surfaceWarning;
+      const savedVolumes = deps.savedVolumes ?? [];
+      const results = [
+        ...groupBy(instances, (instance) => seriesKeyOf(instance.dataset)),
+      ].map(([, batch]): ImportInstancesResult => {
+        try {
+          return this._commitSeries(batch, {
+            createImage,
+            warn,
+            savedVolumes,
+          });
+        } catch (error) {
+          return {
+            volumes: {},
+            reads: {},
+            failures: [{ error: ensureError(error), instances: batch }],
           };
-
-          const studyInfo: StudyInfo = {
-            StudyID: metadata[Tags.StudyID],
-            StudyInstanceUID: metadata[Tags.StudyInstanceUID],
-            StudyDate: metadata[Tags.StudyDate],
-            StudyTime: metadata[Tags.StudyTime],
-            AccessionNumber: metadata[Tags.AccessionNumber],
-            StudyDescription: metadata[Tags.StudyDescription],
-          };
-
-          const volumeInfo: VolumeInfo = {
-            NumberOfSlices: image.getChunks().length,
-            VolumeID: id,
-            Modality: metadata[Tags.Modality],
-            SeriesInstanceUID: metadata[Tags.SeriesInstanceUID],
-            SeriesNumber: metadata[Tags.SeriesNumber],
-            SeriesDescription: metadata[Tags.SeriesDescription],
-            WindowLevel: metadata[Tags.WindowLevel],
-            WindowWidth: metadata[Tags.WindowWidth],
-            kind: 'volume',
-          };
-
-          this._updateDatabase(patientInfo, studyInfo, volumeInfo);
-
-          // save the image name
-          image.setName(getDisplayName(volumeInfo));
-        })
-      );
-
-      return chunksByVolume;
+        }
+      });
+      return {
+        volumes: Object.fromEntries(
+          results.flatMap(({ volumes }) => Object.entries(volumes))
+        ),
+        reads: Object.fromEntries(
+          results.flatMap(({ reads }) => Object.entries(reads))
+        ),
+        failures: results.flatMap(({ failures }) => failures),
+      };
     },
 
-    async _importCineChunk(id: string, chunk: Chunk): Promise<boolean> {
-      const imageCacheStore = useImageCacheStore();
+    _commitSeries(
+      batch: Instance[],
+      context: Required<ImportInstancesDeps>
+    ): ImportInstancesResult {
+      const { state, updates, conflictingInstanceUids } = registerInstances(
+        registryOf(this),
+        batch,
+        context.savedVolumes
+      );
+      const candidates = updates.map(planCandidate);
 
-      // If we already created this cine image (state-file reload), bail.
-      if (this.volumeInfo[id]?.kind === 'cine') {
-        return true;
-      }
-
-      const cachedImage = imageCacheStore.imageById[id];
-      if (cachedImage && !(cachedImage instanceof DicomCineImage)) {
-        throw new Error(
-          `Volume ${id} is already loaded as a non-cine progressive image; cannot re-import as a cine clip.`
-        );
-      }
-
-      await chunk.loadData();
-      const blob = chunk.dataBlob;
-      if (!blob) throw new Error('Cine DICOM chunk has no data');
-      const buffer = await blob.arrayBuffer();
-      let parsed: ReturnType<typeof parseCineDicom>;
-      try {
-        parsed = parseCineDicom(buffer);
-      } catch (err) {
-        console.warn(
-          'Failed to parse cine DICOM; falling back to volume import',
-          err
-        );
-        return false;
-      }
-
-      if (!DicomCineImage.isSupported(parsed.header)) {
-        return false;
-      }
-
-      const image = new DicomCineImage(parsed);
-      imageCacheStore.addProgressiveImage(image, { id });
-
-      const { patient, study, series } = parsed.header;
-      const volumeInfo: VolumeInfo = {
-        NumberOfSlices: parsed.header.numberOfFrames,
-        VolumeID: id,
-        Modality: series.Modality,
-        SeriesInstanceUID: series.SeriesInstanceUID,
-        SeriesNumber: series.SeriesNumber,
-        SeriesDescription: series.SeriesDescription,
-        WindowLevel: '',
-        WindowWidth: '',
-        kind: 'cine',
+      const kept = new Map(
+        candidates.map((candidate) => [candidate.id, keptInstances(candidate)])
+      );
+      registries.set(this, restoreMembers(state, [...kept.values()].flat()));
+      candidates.forEach((candidate) =>
+        commitCandidate(this, candidate, context)
+      );
+      reportConflicts(conflictingInstanceUids, context.warn);
+      return {
+        volumes: Object.fromEntries(
+          updates.map(({ id, members }) => [id, members])
+        ),
+        reads: Object.fromEntries(
+          updates.map(({ id, members }) => {
+            const own = kept.get(id) ?? [];
+            return [id, own.length === 0 ? members : own];
+          })
+        ),
+        failures: [],
       };
-
-      this._updateDatabase(patient, study, volumeInfo);
-
-      image.setName(getDisplayName(volumeInfo));
-      return true;
     },
 
     _updateDatabase(
@@ -302,20 +581,22 @@ export const useDICOMStore = defineStore('dicom', {
       }
 
       if (!(volumeKey in this.volumeInfo)) {
-        this.volumeInfo[volumeKey] = volume;
         this.volumeStudy[volumeKey] = studyKey;
-        this.sliceData[volumeKey] = {};
         this.studyVolumes.get(studyKey)!.push(volumeKey);
       }
+      // A re-import grows the membership, so the record is rewritten.
+      this.volumeInfo[volumeKey] = volume;
     },
 
     // You should probably call datasetStore.remove instead as this does not
     // remove files/images/layers associated with the volume
     deleteVolume(volumeKey: string) {
+      registries.set(this, forgetCollection(registryOf(this), volumeKey));
+      warned.get(this)?.delete(volumeKey);
+
       if (volumeKey in this.volumeInfo) {
         const studyKey = this.volumeStudy[volumeKey];
         delete this.volumeInfo[volumeKey];
-        delete this.sliceData[volumeKey];
         delete this.volumeStudy[volumeKey];
 
         const studyVolumes = this.studyVolumes.get(studyKey)!;
