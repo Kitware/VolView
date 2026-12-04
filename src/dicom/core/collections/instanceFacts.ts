@@ -5,7 +5,7 @@ import { Tags } from '../metadata/dicomTags';
 import type { DicomDataset } from '../metadata/dicomDataset';
 import { getFrameTag, getFrameText } from '../metadata/functionalGroups';
 import { frameCount } from '../pixels/pixelDecoder';
-import { trimDicomPadding } from '../utils';
+import { parseDicomNumbers } from '../utils';
 
 // Dataset text keeps DICOM's own byte padding, so a value that is only
 // padding is absent rather than an empty string.
@@ -28,20 +28,14 @@ const numberOf = (metadata: DicomDataset, tag: string) => {
   return Number.isFinite(value) ? value : undefined;
 };
 
-// A blank component is absent, not zero: Number('') is 0, which would turn
-// '1\\3' into the readable position [1, 0, 3].
 const vectorOf = (
   metadata: DicomDataset,
   tag: string,
   length: number,
   frameIndex: number
 ) => {
-  const parts = getFrameTag(metadata, tag, frameIndex)
-    ?.split('\\')
-    .map(trimDicomPadding);
-  if (parts?.length !== length || !parts.every(Boolean)) return undefined;
-  const values = parts.map(Number);
-  return values.every((value) => Number.isFinite(value)) ? values : undefined;
+  const values = parseDicomNumbers(getFrameTag(metadata, tag, frameIndex));
+  return values?.length === length ? values : undefined;
 };
 
 const cross = (left: number[], right: number[]) => [
@@ -130,12 +124,11 @@ export const projectOnNormal = (
 
 // A pixel spacing of zero or less places no sample anywhere.
 const pixelSpacingOf = (metadata: DicomDataset, frameIndex: number) => {
-  const raw = getFrameTag(metadata, Tags.PixelSpacing, frameIndex);
-  const parts = raw?.split('\\').slice(0, 2).map(trimDicomPadding);
-  const spacing =
-    parts?.length === 2 && parts.every(Boolean) ? parts.map(Number) : undefined;
-  return spacing !== undefined &&
-    spacing.every((value) => Number.isFinite(value) && value > 0)
+  const spacing = parseDicomNumbers(
+    getFrameTag(metadata, Tags.PixelSpacing, frameIndex),
+    2
+  );
+  return spacing?.length === 2 && spacing.every((value) => value > 0)
     ? spacing
     : undefined;
 };

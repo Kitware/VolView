@@ -192,6 +192,16 @@ describe('readCineHeader', () => {
       frameTimeMs: 33.3,
     });
   });
+
+  it.each(['0x1\\0.45', '1.8', '1.8\\0'])(
+    'reads no pixel spacing from %j',
+    (spacing) => {
+      expect(
+        readCineHeader(cineInstance({ [Tags.PixelSpacing]: spacing }))
+          .pixelSpacing
+      ).toBeUndefined();
+    }
+  );
 });
 
 describe('a Part 10 JPEG Baseline clip', () => {

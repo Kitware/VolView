@@ -13,7 +13,11 @@ import {
 } from '@/src/dicom/core/metadata/dicomTags';
 import { readBytes } from '@/src/dicom/core/source/byteSource';
 import { splitEncapsulatedFrames } from '@/src/dicom/core/pixels/encapsulatedFrames';
-import { numberOr, trimDicomPadding } from '@/src/dicom/core/utils';
+import {
+  numberOr,
+  parseDicomNumbers,
+  trimDicomPadding,
+} from '@/src/dicom/core/utils';
 import { ultrasoundRegionsOf } from '@/src/dicom/core/metadata/ultrasoundRegion';
 import type { DicomDataset } from '@/src/dicom/core/metadata/dicomDataset';
 import type { Instance } from '@/src/dicom/core/instance/readInstance';
@@ -56,12 +60,9 @@ const countOr = (dataset: DicomDataset, tag: string, fallback: number) =>
   numberOr(getDatasetTag(dataset, tag), NaN) || fallback;
 
 function positivePair(dataset: DicomDataset, tag: string) {
-  const values = (getDatasetTag(dataset, tag) ?? '')
-    .split('\\')
-    .map((value) => numberOr(value, NaN));
-  const [first, second] = values;
-  return values.length >= 2 && first > 0 && second > 0
-    ? ([first, second] as [number, number])
+  const values = parseDicomNumbers(getDatasetTag(dataset, tag), 2);
+  return values?.length === 2 && values.every((value) => value > 0)
+    ? (values as [number, number])
     : undefined;
 }
 

@@ -139,6 +139,7 @@ describe('instance facts', () => {
     ['a blank component', '1\\\\3'],
     ['a trailing blank component', '1\\2\\'],
     ['a whitespace component', '1\\ \\3'],
+    ['a hexadecimal component', '0x10\\2\\3'],
   ])('reads a position with %s as unknown, not as a zero', (_case, value) => {
     const facts = factsOf(metadata({ [Tags.ImagePositionPatient]: value }));
     expect(facts.position).toBeUndefined();
@@ -285,6 +286,7 @@ describe('instance facts', () => {
     ['a zero value', metadata({ [Tags.PixelSpacing]: '0\\0.5' })],
     ['a negative value', metadata({ [Tags.PixelSpacing]: '-1\\0.5' })],
     ['a blank value', metadata({ [Tags.PixelSpacing]: '\\0.5' })],
+    ['a hexadecimal value', metadata({ [Tags.PixelSpacing]: '0x1\\0.5' })],
   ])('reads a pixel spacing with %s as unknown', (_case, entries) => {
     expect(factsOf(entries).pixelSpacing).toBeUndefined();
   });
