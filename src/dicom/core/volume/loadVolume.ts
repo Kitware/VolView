@@ -2,7 +2,12 @@ import type { DicomRuntime } from '../runtime/createDicomRuntime';
 import { groupBy } from '../collections/groupBy';
 import { getDatasetTag } from '../metadata/datasetAccess';
 import { Tags } from '../metadata/dicomTags';
-import { abortError, linkedController, nextTask } from '../utils';
+import {
+  abortError,
+  linkedController,
+  nextTask,
+  type Awaitable,
+} from '../utils';
 import { readBytes } from '../source/byteSource';
 import { planDecode, type DecoderTable } from '../pixels/decoderTable';
 import type { DecodedPixels, DecodeUnit } from '../pixels/pixelDecoder';
@@ -316,17 +321,24 @@ function createLoader({ volume, runtime, stopped, focus, now }: Loader) {
   const rangeSupport = (unit: Unit) =>
     sourceOf(unit).rangeSupport?.() ?? 'honored';
 
-  // A server that ignores Range would resend the file for every unit, so the
-  // remaining ranged units of that member come from one read.
+  const sameBytes = (unit: Unit, other: Unit) =>
+    unit.range?.start === other.range?.start &&
+    unit.range?.end === other.range?.end;
+  // Units of a member over the same bytes come from one read. A server that
+  // ignores Range would resend the file for every unit, so then the remaining
+  // ranged units of that member do too.
   const batchOf = (index: number) => {
     const unit = units[index];
-    return unit.range?.end !== undefined && rangeSupport(unit) === 'ignored'
-      ? unitsOf(unit.member).filter(
-          (other) =>
-            other === index ||
-            (waiting.has(other) && units[other].range?.end !== undefined)
-        )
-      : [index];
+    const ignored =
+      unit.range?.end !== undefined && rangeSupport(unit) === 'ignored';
+    return unitsOf(unit.member).filter(
+      (other) =>
+        other === index ||
+        (waiting.has(other) &&
+          (ignored
+            ? units[other].range?.end !== undefined
+            : sameBytes(unit, units[other])))
+    );
   };
 
   const holdBack = (member: number) => {
@@ -341,8 +353,10 @@ function createLoader({ volume, runtime, stopped, focus, now }: Loader) {
 
   const readUnits = async (batch: Unit[]) => {
     const [first] = batch;
-    if (batch.length === 1)
-      return [await readBytes(sourceOf(first), stopped, first.range)];
+    if (batch.every((unit) => sameBytes(unit, first))) {
+      const bytes = await readBytes(sourceOf(first), stopped, first.range);
+      return batch.map(() => bytes);
+    }
     const start = lowest(batch.map((unit) => unit.range!.start));
     const end = highest(batch.map((unit) => unit.range!.end!));
     const bytes = await readBytes(sourceOf(first), stopped, { start, end });
@@ -395,26 +409,31 @@ function createLoader({ volume, runtime, stopped, focus, now }: Loader) {
   };
 
   // Synchronous decodes settle in microtasks, so without a pause every unit
-  // one read made ready would decode in a single task.
+  // one read made ready would decode in a single task. Concurrent decodes
+  // share one pause and check the turn again after it.
   let turnStart = now();
+  let pause: Promise<void> | undefined;
   const turn = () =>
     now() - turnStart < DECODE_TURN_MS
       ? undefined
-      : nextTask().then(() => {
+      : (pause ??= nextTask().then(() => {
+          pause = undefined;
           turnStart = now();
-        });
+        }));
 
   const startDecode = (index: number) => {
     const unit = units[index];
     const bytes = readBytesOf.get(index)!;
     readBytesOf.delete(index);
     decoding += 1;
+    const go = (): Awaitable<DecodedPixels> => {
+      const wait = turn();
+      if (wait) return wait.then(go);
+      stopped.throwIfAborted();
+      return unit.decode(bytes, stopped);
+    };
     Promise.resolve()
-      .then(turn)
-      .then(() => {
-        stopped.throwIfAborted();
-        return unit.decode(bytes, stopped);
-      })
+      .then(go)
       .then(
         (pixels) => (stopped.aborted ? [] : written(unit, pixels)),
         (error) => [
@@ -453,9 +472,10 @@ function createLoader({ volume, runtime, stopped, focus, now }: Loader) {
 /**
  * Decodes the slices not yet loaded, the focused slot first and then coarse
  * to fine, writing each into the volume's buffer as it decodes and marking it
- * loaded as its update is yielded. Each instance loads in the units its first
- * willing decoder in the runtime's table plans. Reads run ahead of decoding in
- * the same order. A failed unit yields an error update and loading goes on.
+ * loaded as its update is yielded. Each instance loads in the units its
+ * transfer syntax's decoder in the runtime's table plans; a decoder that
+ * declines fails the instance. Reads run ahead of decoding in the same
+ * order. A failed unit yields an error update and loading goes on.
  * Aborting `signal`, disposing the runtime or leaving the loop stops reads and
  * decodes; the iteration then returns rather than throwing, and yields
  * nothing more.

@@ -72,10 +72,23 @@ export const ONE_SAMPLE_PHOTOMETRICS = [
 ];
 
 /**
+ * Uncompressed YBR_FULL_422 Pixel Data of `length` bytes that holds three
+ * bytes a pixel kept the label of the JPEG it was decompressed from.
+ */
+export const sampledPhotometric = (
+  declared: string,
+  { rows, columns }: Readonly<{ rows: number; columns: number }>,
+  frames: number,
+  length: number
+) =>
+  declared === 'YBR_FULL_422' && length >= rows * columns * 3 * frames
+    ? 'YBR_FULL'
+    : declared;
+
+/**
  * The photometric interpretation the stored samples follow. One sample per
  * pixel with no palette can only be shades of gray, which is what ACR-NEMA
- * files and misspelled values mean. Uncompressed YBR_FULL_422 that holds
- * three bytes a pixel kept the label of the JPEG it was decompressed from.
+ * files and misspelled values mean.
  */
 export function storedPhotometric(instance: Instance) {
   const { dataset, pixelData, transferSyntaxUid } = instance;
@@ -85,11 +98,14 @@ export function storedPhotometric(instance: Instance) {
     return ONE_SAMPLE_PHOTOMETRICS.includes(declared)
       ? declared
       : 'MONOCHROME2';
-  const fullySampled =
-    declared === 'YBR_FULL_422' &&
-    NATIVE_ENCODINGS.has(transferSyntaxUid ?? '') &&
-    (pixelData?.length ?? 0) >= rows * columns * 3 * frames;
-  return fullySampled ? 'YBR_FULL' : declared;
+  return NATIVE_ENCODINGS.has(transferSyntaxUid ?? '')
+    ? sampledPhotometric(
+        declared,
+        { rows, columns },
+        frames,
+        pixelData?.length ?? 0
+      )
+    : declared;
 }
 
 type NativeLayout = Readonly<{

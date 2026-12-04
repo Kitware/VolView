@@ -1,33 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { deflatedDecoder } from '../deflatedDecoder';
+import { createDeflatedDecoder } from '../deflatedDecoder';
 import { readInstance, type Instance } from '../../instance/readInstance';
 import { fromBlob } from '../../source/byteSource';
-import { concatBytes } from '../../utils';
-import {
-  nativePixelDicom,
-  type NativePixelOptions,
-} from '@/tests/nativePixelDicom';
-import { withPhotometric } from './pixelFixture';
+import type { NativePixelOptions } from '@/tests/nativePixelDicom';
+import { deflatedFile, withPhotometric } from './pixelFixture';
 
-const DEFLATED = '1.2.840.10008.1.2.1.99';
+const deflatedDecoder = createDeflatedDecoder();
 const signal = () => new AbortController().signal;
 
 const blobOf = (bytes: Uint8Array) =>
   new Blob([bytes as Uint8Array<ArrayBuffer>]);
-
-/** A file whose data set, everything past the file meta information, is deflated. */
-async function deflatedFile(options: NativePixelOptions, trailing = 0) {
-  const file = nativePixelDicom({ ...options, transferSyntaxUid: DEFLATED });
-  const metaEnd = 144 + new DataView(file.buffer).getUint32(140, true);
-  const deflated = blobOf(file.subarray(metaEnd))
-    .stream()
-    .pipeThrough(new CompressionStream('deflate-raw'));
-  return concatBytes([
-    file.subarray(0, metaEnd),
-    new Uint8Array(await new Response(deflated).arrayBuffer()),
-    new Uint8Array(trailing).fill(7),
-  ]);
-}
 
 async function decode(
   options: NativePixelOptions,

@@ -8,7 +8,7 @@ import { singleDecoderTable } from '../../pixels/decoderTable';
 import type { CodecLane } from '../../runtime/codecDecoder';
 import { hangingSource } from '@/tests/byteSourceFixtures';
 import { loadedRange, type Volume } from '../allocateVolume';
-import type { ByteSource } from '../../source/byteSource';
+import { fromBlob, type ByteSource } from '../../source/byteSource';
 import {
   loadVolume,
   type LoadVolumeOptions,
@@ -22,6 +22,7 @@ import {
   valueDecoder,
 } from './volumeFixture';
 import { decodingWith } from '@/tests/dicomVolumeFixtures';
+import { encapsulatedPixelData } from '@/tests/specs/syntheticDicom';
 import { Tags } from '../../metadata/dicomTags';
 
 const runtimes: DicomRuntime[] = [];
@@ -499,6 +500,9 @@ describe('loadVolume', () => {
     const encapsulated = [0, 1].map((z) => ({
       ...pixelSlice(z, { tags: { [Tags.BitsAllocated]: '16' } }),
       pixelData: { offset: 0, valueOffset: 0, vr: 'OB' },
+      source: fromBlob(
+        new Blob([encapsulatedPixelData({ frames: [[new Uint8Array(2)]] })])
+      ),
     }));
 
     const loading = loadAll(allocated(encapsulated), runtime);

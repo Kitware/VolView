@@ -4,7 +4,6 @@ import {
   planDecode,
   singleDecoderTable,
 } from '../decoderTable';
-import { deflatedDecoder } from '../deflatedDecoder';
 import { createNativeFrameDecoder } from '../nativeFrame';
 import { wholeInstanceDecoder, type PixelDecoder } from '../pixelDecoder';
 import { pixelInstance } from './pixelFixture';
@@ -15,6 +14,7 @@ const undecoded = (name: string) =>
   });
 const codecs = {
   native: createNativeFrameDecoder(),
+  deflated: undecoded('Deflated'),
   htj2k: undecoded('HTJ2K'),
   jpeg: undecoded('JPEG'),
   jpegLossless: undecoded('JPEG Lossless'),
@@ -43,7 +43,7 @@ describe('planDecode', () => {
 
   it.each([
     ['RLE Lossless', '1.2.840.10008.1.2.5', codecs.rle],
-    ['Deflated', '1.2.840.10008.1.2.1.99', deflatedDecoder],
+    ['Deflated', '1.2.840.10008.1.2.1.99', codecs.deflated],
     ['JPEG Baseline', '1.2.840.10008.1.2.4.50', codecs.jpeg],
     ['JPEG Extended', '1.2.840.10008.1.2.4.51', codecs.jpeg],
     ['JPEG Lossless', '1.2.840.10008.1.2.4.57', codecs.jpegLossless],

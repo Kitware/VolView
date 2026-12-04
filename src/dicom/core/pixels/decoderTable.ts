@@ -6,7 +6,6 @@ import {
   IMPLICIT_VR_LITTLE_ENDIAN,
 } from '../metadata/dicomLayout';
 import type { VolumeBufferConstructor } from '../volume/pixelFormat';
-import { deflatedDecoder } from './deflatedDecoder';
 import type { DecodeUnit, PixelDecoder } from './pixelDecoder';
 
 /** The one decoder of each transfer syntax that has one. */
@@ -79,6 +78,7 @@ export const JPEG_2000_SYNTAXES = new Set(
 /** The runtime's worker-backed decoders, which a table is built around. */
 export type RuntimeDecoders = Readonly<{
   native: PixelDecoder;
+  deflated: PixelDecoder;
   htj2k: PixelDecoder;
   jpeg: PixelDecoder;
   jpeg2000: PixelDecoder;
@@ -89,11 +89,10 @@ export type RuntimeDecoders = Readonly<{
 
 /** Each listed syntax has the one decoder that reads it; any other has none. */
 export function defaultDecoderTable(decoders: RuntimeDecoders): DecoderTable {
-  const byCodec = { ...decoders, deflated: deflatedDecoder };
   return {
     byTransferSyntax: new Map(
       SYNTAXES.flatMap(([uid, , codec]) =>
-        codec === 'none' ? [] : [[uid, byCodec[codec]] as const]
+        codec === 'none' ? [] : [[uid, decoders[codec]] as const]
       )
     ),
     names: new Map(SYNTAXES.map(([uid, name]) => [uid, name])),
