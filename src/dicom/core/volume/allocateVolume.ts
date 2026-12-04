@@ -4,6 +4,7 @@ import {
   type InstanceCollectionUpdate,
 } from '../collections/instanceRegistry';
 import type { VolumeBuffer } from './pixelFormat';
+import type { Reconstruction } from '../collections/reconstructVolume';
 import { planVolumeAllocation } from './volumeLayout';
 
 type Triple = [number, number, number];
@@ -25,6 +26,7 @@ export type Volume = Readonly<{
   /** Row-major 3x3: row direction, column direction, slice direction. */
   direction: readonly number[];
   spacing: Vector3;
+  reconstruction: Reconstruction;
   /** Allocation warnings as [title, details]. */
   warnings: ReadonlyArray<readonly [string, string]>;
   data: VolumeBuffer;
@@ -108,6 +110,7 @@ export function allocateVolume(
     origin: (layout.origin ?? [0, 0, 0]) as Triple,
     direction: layout.direction ?? IDENTITY,
     spacing: layout.spacing as Triple,
+    reconstruction: layout.reconstruction,
     warnings,
     data: new layout.bufferType(columns * rows * slices * samplesPerPixel),
     loaded: new Uint8Array(slices),

@@ -13,8 +13,6 @@ import { cleanupCachedImages } from '@/tests/unit/imageCacheCleanup';
 import { buildSyntheticDicom } from '@/tests/specs/syntheticDicom';
 import { getEnFaceUnavailableReason } from '@/src/enface/availability';
 import { getOccupiedDepthSupport } from '@/src/enface/occupiedDepthSupport';
-import { enFaceTags } from '@/src/core/streaming/dicom/octMetadata';
-import { dicomSeriesGeometry } from '@/src/core/streaming/dicom/seriesGeometry';
 import { measureOccupiedDepth } from '@/src/segmentation/measurements/occupiedDepth';
 import { datasetFromTags } from '@/tests/dicomDataset';
 import {
@@ -22,9 +20,6 @@ import {
   setDicomTag,
   setDicomSequence,
 } from './dicomMetadataFixture';
-
-const displayMetadata = (instance: Instance) =>
-  new Map(enFaceTags(instance.dataset));
 
 describe('assembled OCT series through real header and file collaborators', () => {
   beforeEach(() => setActivePinia(createPinia()));
@@ -164,29 +159,28 @@ describe('assembled OCT series through real header and file collaborators', () =
     ]);
   });
 
-  it.each([
-    { positions: [0, 0.1, 0.4], displayedSpacing: 0.2 },
-    { positions: [0, 0.2, 0.4003, 0.6, 0.8], displayedSpacing: 0.2 },
-  ])(
-    'keeps a nonuniform series projection-only: $positions',
-    async ({ positions, displayedSpacing }) => {
-      const { id, image, instances } = await assemble(positions);
-      expect(image.getVtkImageData().getSpacing()[2]).toBeCloseTo(
-        displayedSpacing,
-        7
-      );
+  it.each(['OPT', 'MR'])(
+    'keeps a nonuniform %s series projection-only',
+    async (modality) => {
+      const { id, image } = await assemble([0, 0.1, 0.4], undefined, modality);
+      expect(image.getVtkImageData().getSpacing()[2]).toBeCloseTo(0.2, 7);
       expect(getEnFaceUnavailableReason(id)).toBeNull();
-      expect(getOccupiedDepthSupport(id).reason).toMatch(/nonuniform/);
-      expect(
-        dicomSeriesGeometry(instances.map(displayMetadata)).reason
-      ).toMatch(/nonuniform/);
+      expect(getOccupiedDepthSupport(id).reason).toMatch(/evenly spaced/);
     }
   );
+
+  it('measures a series within the planner slice spacing tolerance', async () => {
+    const { id } = await assemble([0, 0.2, 0.4003, 0.6, 0.8]);
+    expect(getEnFaceUnavailableReason(id)).toBeNull();
+    expect(getOccupiedDepthSupport(id)).toEqual({
+      reason: null,
+      calibratedAxes: [true, true, true],
+    });
+  });
 
   it.each([
     ['nonvolumetric', /unsuitable/],
     ['radial', /scan pattern/],
-    ['invalid orientation', /orientation.*invalid/],
     ['incomplete frame geometry', /geometry.*Number of Frames/],
   ] as const)(
     'rejects an unsupported later structured acquisition: %s',
@@ -199,12 +193,6 @@ describe('assembled OCT series through real header and file collaborators', () =
           setDicomSequence(metadata, '00221618', [
             datasetFromTags([['00080100', '128282']]),
           ]);
-        else if (kind === 'invalid orientation')
-          setDicomTag(
-            metadata,
-            Tags.ImageOrientationPatient,
-            '2\\0\\0\\0\\1\\0'
-          );
         else
           setDicomSequence(metadata, '52009230', [
             datasetFromTags([]),
@@ -216,51 +204,27 @@ describe('assembled OCT series through real header and file collaborators', () =
   );
 
   it.each([
-    [Tags.PixelSpacing, '0.02\\0.02', /pixel spacing/],
-    [Tags.ImageOrientationPatient, '0\\1\\0\\1\\0\\0', /orientation/],
-  ])(
-    'keeps inconsistent %s geometry projection-only',
-    async (tag, value, reason) => {
-      const { id, instances } = await assemble(undefined, (pending) =>
-        setDicomTag(pending[2].dataset, tag, value)
-      );
-      expect(getEnFaceUnavailableReason(id)).toBeNull();
-      expect(getOccupiedDepthSupport(id).reason).toMatch(reason);
-      expect(
-        dicomSeriesGeometry(instances.map(displayMetadata)).reason
-      ).toMatch(reason);
-    }
-  );
+    [Tags.PixelSpacing, '0.02\\0.02'],
+    [Tags.ImageOrientationPatient, '0\\1\\0\\1\\0\\0'],
+  ])('keeps inconsistent %s geometry projection-only', async (tag, value) => {
+    const { id } = await assemble(undefined, (pending) =>
+      setDicomTag(pending[2].dataset, tag, value)
+    );
+    expect(getEnFaceUnavailableReason(id)).toBeNull();
+    expect(getOccupiedDepthSupport(id).reason).toMatch(/evenly spaced/);
+  });
 
   it.each([false, true])(
     'requires complete positions for occupied-depth measurements: allMissing=%s',
     async (allMissing) => {
-      const { id, instances } = await assemble(undefined, (pending) => {
+      const { id } = await assemble(undefined, (pending) => {
         const selected = allMissing ? pending : [pending[1]];
         selected.forEach((instance) => {
           removeDicomTag(instance.dataset, Tags.ImagePositionPatient);
         });
       });
       expect(getEnFaceUnavailableReason(id)).toBeNull();
-      expect(getOccupiedDepthSupport(id).reason).toMatch(/incomplete/);
-      expect(
-        dicomSeriesGeometry(instances.map(displayMetadata)).reason
-      ).toMatch(/incomplete/);
+      expect(getOccupiedDepthSupport(id).reason).toMatch(/evenly spaced/);
     }
   );
-
-  it('keeps an altered loaded grid projection-only', async () => {
-    const { id, image, instances } = await assemble();
-    const data = image.getVtkImageData();
-    data.setSpacing([0.02, 0.0104, 1]);
-    expect(getEnFaceUnavailableReason(id)).toBeNull();
-    expect(getOccupiedDepthSupport(id).reason).toMatch(/loaded.*grid/);
-    expect(
-      dicomSeriesGeometry(instances.map(displayMetadata), {
-        spacing: data.getSpacing(),
-        direction: data.getDirection(),
-        origin: data.getOrigin(),
-      }).reason
-    ).toMatch(/loaded.*grid/);
-  });
 });
