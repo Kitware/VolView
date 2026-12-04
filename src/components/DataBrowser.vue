@@ -12,9 +12,10 @@ import { useDataBrowserStore } from '../store/data-browser';
 import { useDatasetStore } from '../store/datasets';
 import { removeFromArray } from '../utils';
 
-const SAMPLE_DATA_KEY = 'sampleData';
-const ANONYMOUS_DATA_KEY = 'anonymousData';
-const DICOM_WEB_KEY = 'dicomWeb';
+// Symbols, so no Patient ID can share a built-in section's panel.
+const SAMPLE_DATA_KEY = Symbol('sampleData');
+export const ANONYMOUS_DATA_KEY = Symbol('anonymousData');
+const DICOM_WEB_KEY = Symbol('dicomWeb');
 
 export default defineComponent({
   name: 'DataBrowser',
@@ -46,7 +47,7 @@ export default defineComponent({
       () => imageStore.idList.filter((id) => isRegularImage(id)).length > 0
     );
 
-    const panels = ref<string[]>([SAMPLE_DATA_KEY]);
+    const panels = ref<(string | symbol)[]>([SAMPLE_DATA_KEY]);
 
     watch(patients, (newPatients, oldPatients) => {
       // Remove from panels to avoid error in vuetify group.ts
@@ -79,7 +80,7 @@ export default defineComponent({
       { immediate: true }
     );
 
-    const openPanel = (key: string) => {
+    const openPanel = (key: string | symbol) => {
       if (!panels.value.includes(key)) {
         panels.value.push(key);
       }
