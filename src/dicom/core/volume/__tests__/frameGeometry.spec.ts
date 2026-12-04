@@ -374,6 +374,12 @@ describe('reconstructed NM spatial volumes', () => {
     ],
     ['a repeated frame index', { '00540080': '1\\2\\2' }, 3, SLICE_INDICES],
     ['a short slice vector', { '00540080': '1\\2' }, 3, SLICE_INDICES],
+    [
+      'a hexadecimal slice index',
+      { '00540080': '0x1\\2\\3' },
+      3,
+      SLICE_INDICES,
+    ],
     ['hidden nonspatial indices', { '00540070': '1\\1\\2' }, 3, DIMENSIONS],
     ['multiple detectors', { '00540021': '2' }, 3, DETECTORS],
   ])(

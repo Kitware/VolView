@@ -57,6 +57,22 @@ export const numberOr = (value: string | undefined, fallback: number) => {
   return text && Number.isFinite(number) ? number : fallback;
 };
 
+// DS and IS are decimal text, so hex, Infinity and NaN, which Number() reads, are malformed.
+const DECIMAL = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+
+/**
+ * The numbers of a multi-valued DS or IS, or undefined when any part is blank
+ * or not a finite decimal. `limit` reads only the leading parts.
+ */
+export const parseDicomNumbers = (text: string | undefined, limit?: number) => {
+  if (text === undefined || trimDicomPadding(text) === '') return undefined;
+  const values = text
+    .split('\\', limit)
+    .map(trimDicomPadding)
+    .map((part) => (DECIMAL.test(part) ? Number(part) : NaN));
+  return values.every(Number.isFinite) ? values : undefined;
+};
+
 /**
  * A controller that aborts as soon as any parent signal does, with its reason.
  * `release` detaches it from long-lived parents once its work is done.

@@ -192,6 +192,16 @@ describe('readCineHeader', () => {
       frameTimeMs: 33.3,
     });
   });
+
+  it.each(['0x1\\0.45', '1.8', '1.8\\0'])(
+    'reads no pixel spacing from %j',
+    (spacing) => {
+      expect(
+        readCineHeader(cineInstance({ [Tags.PixelSpacing]: spacing }))
+          .pixelSpacing
+      ).toBeUndefined();
+    }
+  );
 });
 
 describe('a Part 10 JPEG Baseline clip', () => {
@@ -224,4 +234,43 @@ describe('a Part 10 JPEG Baseline clip', () => {
       ]);
     }
   );
+
+  it('reads each frame when the fragment sequence has a length instead of a delimiter and an element follows it', async () => {
+    const bytes = buildSyntheticCineDicom({
+      studyUid: '1.2.3',
+      seriesUid: '1.2.3.4',
+      sopUid: '1.2.3.4.5',
+      encapsulated: { frames: [[first], [second]] },
+    });
+    const delimited = await readInstance(
+      fromBlob(new Blob([bytes as BlobPart])),
+      signal()
+    );
+    const { valueOffset } = delimited.pixelData!;
+    const sequenceDelimiterLength = 8;
+    const defined = bytes.slice(0, bytes.length - sequenceDelimiterLength);
+    new DataView(defined.buffer).setUint32(
+      valueOffset - 4,
+      defined.length - valueOffset,
+      true
+    );
+    const trailingPadding = Uint8Array.from([
+      0xfc, 0xff, 0xfc, 0xff, 0x4f, 0x42, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0,
+    ]);
+    const instance = await readInstance(
+      fromBlob(new Blob([defined as BlobPart, trailingPadding])),
+      signal()
+    );
+
+    expect(isCineInstance(instance)).toBe(true);
+    const frames = await readCineFrames(
+      instance,
+      readCineHeader(instance),
+      signal()
+    );
+    expect(frames.map((frame) => [...frame])).toEqual([
+      [...first],
+      [...second],
+    ]);
+  });
 });

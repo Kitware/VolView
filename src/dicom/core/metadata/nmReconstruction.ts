@@ -1,7 +1,7 @@
 import { findElement, sequenceItems, type DicomDataset } from './dicomDataset';
 import { getDatasetTag, getDatasetText } from './datasetAccess';
 import { Tags } from './dicomTags';
-import { trimDicomPadding } from '../utils';
+import { parseDicomNumbers } from '../utils';
 
 const NM_IMAGE_STORAGE = '1.2.840.10008.5.1.4.1.1.20';
 const SLICE_VECTOR = '00540080';
@@ -11,11 +11,6 @@ const number = (metadata: DicomDataset, tag: string) => {
   const value = getDatasetText(metadata, tag);
   return value ? Number(value) : NaN;
 };
-
-const vector = (metadata: DicomDataset, tag: string) =>
-  getDatasetText(metadata, tag)
-    .split('\\')
-    .map((value) => Number(trimDicomPadding(value)));
 
 const spatialPointer = (metadata: DicomDataset) => {
   const pointer = findElement(metadata, '00280009');
@@ -52,15 +47,17 @@ const singleDimensionVectors = (metadata: DicomDataset) =>
   ].every(
     (tag) =>
       !getDatasetText(metadata, tag) ||
-      vector(metadata, tag).every((value) => value === 1)
+      parseDicomNumbers(getDatasetText(metadata, tag))?.every(
+        (value) => value === 1
+      )
   );
 
 const orderedSlices = (metadata: DicomDataset, count: number) => {
   const values = getDatasetText(metadata, SLICE_VECTOR);
   if (!values) return !findElement(metadata, '00280009');
-  const slices = vector(metadata, SLICE_VECTOR);
+  const slices = parseDicomNumbers(values);
   return (
-    slices.length === count &&
+    slices?.length === count &&
     slices.every((slice, index) => slice === index + 1)
   );
 };
