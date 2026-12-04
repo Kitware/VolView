@@ -310,6 +310,122 @@ describe('decodeNativeFrame', () => {
     expect(range).toEqual([[100, 300]]);
   });
 
+  const grayFormats = [
+    [8, 8],
+    [16, 12],
+    [16, 16],
+    [32, 32],
+  ] as const;
+
+  /** Extremes, the sign bit and pseudo random words, high bits included. */
+  const grayWords = (bitsAllocated: number, bitsStored: number) => {
+    let seed = bitsAllocated * 100 + bitsStored;
+    const random = Array.from({ length: 48 }, () => {
+      seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+      return seed % 2 ** bitsAllocated;
+    });
+    const sign = 2 ** (bitsStored - 1);
+    return [
+      0,
+      1,
+      sign - 1,
+      sign,
+      2 * sign - 1,
+      2 ** bitsAllocated - 1,
+      ...random,
+    ];
+  };
+
+  const wordFrame = (words: readonly number[], bitsAllocated: number) => {
+    const size = bitsAllocated / 8;
+    const bytes = new Uint8Array(words.length * size);
+    const view = new DataView(bytes.buffer);
+    words.forEach((word, index) => {
+      if (size === 1) view.setUint8(index, word);
+      else if (size === 2) view.setUint16(index * 2, word, true);
+      else view.setUint32(index * 4, word, true);
+    });
+    return bytes;
+  };
+
+  it.each(
+    grayFormats.flatMap(([bitsAllocated, bitsStored]) =>
+      [false, true].flatMap((signed) =>
+        [
+          [1, 0],
+          [1, -1024],
+          [0.37, -3.5],
+        ].flatMap(([slope, intercept]) =>
+          [Uint16Array, Int32Array, Float32Array].map((Target) => ({
+            bitsAllocated,
+            bitsStored,
+            signed,
+            slope,
+            intercept,
+            Target,
+          }))
+        )
+      )
+    )
+  )(
+    'masks, sign extends and rescales $bitsStored of $bitsAllocated bit words, signed $signed, slope $slope, intercept $intercept, into $Target.name',
+    ({ bitsAllocated, bitsStored, signed, slope, intercept, Target }) => {
+      const words = grayWords(bitsAllocated, bitsStored);
+      const format = mono({
+        columns: words.length,
+        bitsAllocated,
+        bitsStored,
+        signed,
+        rescaleSlope: slope,
+        rescaleIntercept: intercept,
+      });
+
+      const { samples, range } = decodeNativeFrame(
+        wordFrame(words, bitsAllocated),
+        format,
+        Target
+      );
+
+      const values = words.map((word) => {
+        const low = word % 2 ** bitsStored;
+        const wrapped =
+          signed && low >= 2 ** (bitsStored - 1) ? low - 2 ** bitsStored : low;
+        return wrapped * slope + intercept;
+      });
+      expect(samples).toBeInstanceOf(Target);
+      expect(Array.from(samples)).toEqual(Array.from(Target.from(values)));
+      expect(range).toEqual([[Math.min(...values), Math.max(...values)]]);
+    }
+  );
+
+  it.each(
+    grayFormats
+      .filter(([, bitsStored]) => bitsStored <= 16)
+      .flatMap(([bitsAllocated, bitsStored]) =>
+        [Uint16Array, Int32Array, Float32Array].map((Target) => ({
+          bitsAllocated,
+          bitsStored,
+          Target,
+        }))
+      )
+  )(
+    'decodes $bitsStored of $bitsAllocated bit words into $Target.name as an identity Modality LUT does',
+    ({ bitsAllocated, bitsStored, Target }) => {
+      const words = grayWords(bitsAllocated, bitsStored);
+      const bytes = wordFrame(words, bitsAllocated);
+      const format = mono({ columns: words.length, bitsAllocated, bitsStored });
+      const modalityLut = {
+        firstMapped: 0,
+        bits: 16,
+        values: Uint16Array.from({ length: 2 ** bitsStored }, (_, i) => i),
+      };
+
+      expect(decodeNativeFrame(bytes, format, Target)).toEqual(
+        decodeNativeFrame(bytes, { ...format, modalityLut }, Target)
+      );
+    }
+  );
+
   it('rejects a frame shorter than its format', () => {
     expect(() =>
       decodeNativeFrame(new Uint8Array(6), mono({}), Uint16Array)
@@ -390,7 +506,7 @@ describe('decodeNativeFrames', () => {
     expect(Array.from(pixels.data)).toEqual(samples);
   });
 
-  it('rescales each frame by its own format and ranges them together', () => {
+  it('rescales each frame by its own format and ranges them each and together', () => {
     const pixels = decodeNativeFrames(
       littleEndian16([1, 2, 3, 4]),
       [
@@ -402,6 +518,10 @@ describe('decodeNativeFrames', () => {
 
     expect(Array.from(pixels.data)).toEqual([1, 2, 16, 18]);
     expect(pixels.range).toEqual([[1, 18]]);
+    expect(pixels.frameRanges).toEqual([
+      [1, 2],
+      [16, 18],
+    ]);
   });
 });
 

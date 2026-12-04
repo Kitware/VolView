@@ -133,6 +133,23 @@ describe('headerRefusal', () => {
       );
     }
   );
+
+  it.each([
+    ['00280101', 'no readable Bits Stored'],
+    ['00280100', 'no readable Bits Allocated'],
+  ])('names an absent %s as unreadable', async (tag, reason) => {
+    const { instance } = await pixelInstance();
+    const without: Instance = {
+      ...instance,
+      dataset: {
+        ...instance.dataset,
+        elements: instance.dataset.elements.filter((kept) => kept.tag !== tag),
+      },
+    };
+    expect(headerRefusal(without)).toBe(
+      `its pixels cannot be decoded (${reason})`
+    );
+  });
 });
 
 // Plans a unit per frame, so these tests decode frames apart.
