@@ -316,17 +316,24 @@ function createLoader({ volume, runtime, stopped, focus, now }: Loader) {
   const rangeSupport = (unit: Unit) =>
     sourceOf(unit).rangeSupport?.() ?? 'honored';
 
-  // A server that ignores Range would resend the file for every unit, so the
-  // remaining ranged units of that member come from one read.
+  const sameBytes = (unit: Unit, other: Unit) =>
+    unit.range?.start === other.range?.start &&
+    unit.range?.end === other.range?.end;
+  // Units of a member over the same bytes come from one read. A server that
+  // ignores Range would resend the file for every unit, so then the remaining
+  // ranged units of that member do too.
   const batchOf = (index: number) => {
     const unit = units[index];
-    return unit.range?.end !== undefined && rangeSupport(unit) === 'ignored'
-      ? unitsOf(unit.member).filter(
-          (other) =>
-            other === index ||
-            (waiting.has(other) && units[other].range?.end !== undefined)
-        )
-      : [index];
+    const ignored =
+      unit.range?.end !== undefined && rangeSupport(unit) === 'ignored';
+    return unitsOf(unit.member).filter(
+      (other) =>
+        other === index ||
+        (waiting.has(other) &&
+          (ignored
+            ? units[other].range?.end !== undefined
+            : sameBytes(unit, units[other])))
+    );
   };
 
   const holdBack = (member: number) => {
@@ -341,8 +348,10 @@ function createLoader({ volume, runtime, stopped, focus, now }: Loader) {
 
   const readUnits = async (batch: Unit[]) => {
     const [first] = batch;
-    if (batch.length === 1)
-      return [await readBytes(sourceOf(first), stopped, first.range)];
+    if (batch.every((unit) => sameBytes(unit, first))) {
+      const bytes = await readBytes(sourceOf(first), stopped, first.range);
+      return batch.map(() => bytes);
+    }
     const start = lowest(batch.map((unit) => unit.range!.start));
     const end = highest(batch.map((unit) => unit.range!.end!));
     const bytes = await readBytes(sourceOf(first), stopped, { start, end });

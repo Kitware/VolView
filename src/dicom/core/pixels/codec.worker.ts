@@ -17,7 +17,6 @@ import {
   type FrameCodec,
 } from './codecFrames';
 import { embindFrameCodec } from './embindFrames';
-import { splitEncapsulatedFrames } from './encapsulatedFrames';
 import { asStoredRgb, jpegPrecision } from './jpegFrame';
 import { jpegLosslessFrameCodec } from './jpegLosslessFrame';
 import { decodeNativeFramesJob } from './nativeFrame';
@@ -50,8 +49,7 @@ const libJpegTurbo12 = lazily(async () =>
 );
 
 /** libjpeg-turbo builds read one sample depth each, which the stream states. */
-async function jpegCodec({ value, frameCount, shape }: CodecJob) {
-  const [first] = splitEncapsulatedFrames(value, frameCount);
+async function jpegCodec({ frames: [first], shape }: CodecJob) {
   return (jpegPrecision(first) ?? 8) > 8
     ? embindFrameCodec((await libJpegTurbo12()).JPEGDecoder, shape, {
         halvesView: true,

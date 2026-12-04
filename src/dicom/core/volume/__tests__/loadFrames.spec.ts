@@ -12,8 +12,15 @@ import {
 } from '../../source/byteSource';
 import { loadVolume, type VolumeUpdate } from '../loadVolume';
 import type { CodecLane } from '../../runtime/codecDecoder';
-import type { CodecWorkerJob } from '../../pixels/codecFrames';
-import { defaultDecoderTable } from '../../pixels/decoderTable';
+import {
+  decodeEncapsulatedFrames,
+  finishCodecFrames,
+  type CodecWorkerJob,
+} from '../../pixels/codecFrames';
+import {
+  defaultDecoderTable,
+  singleDecoderTable,
+} from '../../pixels/decoderTable';
 import {
   createNativeFrameDecoder,
   decodeNativeFramesJob,
@@ -31,6 +38,7 @@ import {
   patternWords,
   type NativePixelOptions,
 } from '@/tests/nativePixelDicom';
+import { encapsulatedPixelData } from '@/tests/specs/syntheticDicom';
 
 const runtimes: DicomRuntime[] = [];
 afterEach(() => runtimes.splice(0).forEach((runtime) => runtime.dispose()));
@@ -282,7 +290,10 @@ describe('loadVolume with native frames', () => {
     });
 
     expect(
-      lanes.jobs.map(({ codec, frameCount }) => [codec, frameCount])
+      lanes.jobs.map((job) => [
+        job.codec,
+        job.codec === 'native' && job.frameCount,
+      ])
     ).toEqual([['native', FRAMES]]);
     expect(Array.from(volume.data)).toEqual(words);
   });
@@ -717,5 +728,66 @@ describe('loadVolume with concatenated frames', () => {
     ]);
     expect(reads[1].ranges).toEqual([]);
     expect(Array.from(grown.data)).toEqual([...first.words, ...second.words]);
+  });
+});
+
+describe('loadVolume with compressed frames', () => {
+  it('reads a compressed instance once and fills it a run of frames at a time, the middle first', async () => {
+    const frames = 130;
+    const native = nativePixelDicom({
+      rows: 1,
+      columns: 1,
+      bitsAllocated: 8,
+      frames,
+    });
+    const header = await readInstance(blobOf(native), signal());
+    const start = header.pixelData!.valueOffset;
+    const pixelData = encapsulatedPixelData({
+      frames: Array.from({ length: frames }, (_, frame) => [
+        Uint8Array.of(frame),
+      ]),
+    });
+    const { source, ranges } = recorded(
+      fromBlob(new Blob([native.subarray(0, start), pixelData] as BlobPart[]))
+    );
+    const instance = {
+      ...header,
+      source,
+      pixelData: { ...header.pixelData!, length: undefined },
+    };
+    // Each frame's codestream is its one sample.
+    const createLane = (): CodecLane => ({
+      run: async (job) => {
+        if (job.codec === 'native') throw new Error('not a codec job');
+        const decoded = decodeEncapsulatedFrames(
+          'RLE',
+          (codestream) => ({
+            shape: job.shape,
+            precision: 8,
+            samples: codestream.slice(),
+          }),
+          job
+        );
+        return finishCodecFrames('RLE', job, decoded);
+      },
+      reset: () => {},
+    });
+    const runtime = createDicomRuntime(
+      { decoders: ({ rle }) => singleDecoderTable(rle), decodeConcurrency: 2 },
+      createLane
+    );
+    runtimes.push(runtime);
+
+    const { volume, updates } = await load([instance], { runtime });
+
+    expect(ranges).toEqual([{ start }]);
+    expect(updates).toHaveLength(44);
+    expect(updates[0]).toMatchObject({
+      slot: 63,
+      extent: [0, 0, 0, 0, 63, 65],
+    });
+    expect(Array.from(volume.data)).toEqual(
+      Array.from({ length: frames }, (_, frame) => frame)
+    );
   });
 });

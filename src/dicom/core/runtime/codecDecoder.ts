@@ -5,28 +5,27 @@ import { Tags } from '../metadata/dicomTags';
 import type { CodecWorker } from '../pixels/codec.worker';
 import {
   CODEC_NAMES,
+  differingFrame,
   type CodecName,
+  type CodecPixels,
   type CodecWorkerJob,
   type FrameShape,
 } from '../pixels/codecFrames';
+import { splitEncapsulatedFrames } from '../pixels/encapsulatedFrames';
 import {
   createNativeFrameDecoder,
   frameFormats,
   nativeCapability,
   type NativePixelFormat,
 } from '../pixels/nativeFrame';
-import {
-  frameCount,
-  type DecodedPixels,
-  type PixelDecoder,
-} from '../pixels/pixelDecoder';
+import { frameCount, type PixelDecoder } from '../pixels/pixelDecoder';
 import type { ByteRange } from '../source/byteSource';
 import { volumeBufferName } from '../volume/pixelFormat';
 import { createComlinkLane } from './comlinkLane';
 import { createLanePool, type Lane } from './lanePool';
 import { ownedBytes } from '../utils';
 
-export type CodecLane = Lane<CodecWorkerJob, DecodedPixels>;
+export type CodecLane = Lane<CodecWorkerJob, CodecPixels>;
 export type CreateCodecLane = () => CodecLane;
 
 const createCodecWorker = () =>
@@ -41,11 +40,18 @@ const createCodecWorker = () =>
 export const createCodecLane = (
   createWorker = createCodecWorker
 ): CodecLane => {
-  const lane = createComlinkLane<CodecWorker, CodecWorkerJob, DecodedPixels>(
+  const lane = createComlinkLane<CodecWorker, CodecWorkerJob, CodecPixels>(
     createWorker,
     'DICOM codec',
     (remote, job) =>
-      remote.decode(Comlink.transfer(job, [job.value.buffer as ArrayBuffer]))
+      remote.decode(
+        Comlink.transfer(
+          job,
+          (job.codec === 'native' ? [job.value] : job.frames).map(
+            ({ buffer }) => buffer as ArrayBuffer
+          )
+        )
+      )
   );
   return {
     ...lane,
@@ -143,44 +149,76 @@ const shapeOf = (format: NativePixelFormat): FrameShape => ({
   bytesPerSample: format.bitsAllocated / 8,
 });
 
-// The worker takes ownership of what it is sent.
-type CodecPool = ReturnType<
-  typeof createLanePool<CodecWorkerJob, DecodedPixels>
->;
+type CodecRun = ReturnType<
+  typeof createLanePool<CodecWorkerJob, CodecPixels>
+>['run'];
+
+/** Decode units per compressed instance, so its frames show as they decode. */
+const UNITS_PER_INSTANCE = 64;
+
+/** Consecutive runs of an instance's frames, each one decode on a codec worker. */
+const frameGroups = (frames: number) => {
+  const size = Math.ceil(frames / UNITS_PER_INSTANCE);
+  return Array.from({ length: Math.ceil(frames / size) }, (_, index) => ({
+    firstFrame: index * size,
+    frames: Math.min(size, frames - index * size),
+  }));
+};
 
 /**
- * Reads an instance's Pixel Data whole for a codec worker, which finishes
- * each frame as a native one.
+ * Reads an instance's Pixel Data whole, once for every unit, and decodes
+ * each unit's run of frames on a codec worker, finishing them as native ones.
+ * Every unit must decode at the codestream precision the first one did.
  */
-const codecDecoder = (name: CodecName, pool: CodecPool): PixelDecoder => ({
+const codecDecoder = (name: CodecName, run: CodecRun): PixelDecoder => ({
   name: CODEC_NAMES[name],
   plan: (instance, Target) => {
     const capability = codecCapability(instance, CODECS[name]);
     if ('declined' in capability) return capability;
     const { format, range } = capability;
     const frames = frameCount(instance.dataset);
-    const photometricInterpretation = getDatasetText(
-      instance.dataset,
-      Tags.PhotometricInterpretation
-    );
     const job = {
       codec: name,
-      frameCount: frames,
       shape: shapeOf(format),
-      photometricInterpretation,
-      formats: frameFormats(format, instance.dataset, frames),
+      photometricInterpretation: getDatasetText(
+        instance.dataset,
+        Tags.PhotometricInterpretation
+      ),
       keepsPrecision: CODECS[name].keepsPrecision ?? false,
       target: volumeBufferName(Target),
     };
-    return [
-      {
-        firstFrame: 0,
-        frames,
-        range,
-        decode: (bytes, signal) =>
-          pool.run({ ...job, value: ownedBytes(bytes) }, signal),
+    // Units share one read, so its frames split once.
+    let split: { buffer: ArrayBufferLike; frames: Uint8Array[] } | undefined;
+    const codestreams = (bytes: Uint8Array) => {
+      if (split?.buffer !== bytes.buffer)
+        split = {
+          buffer: bytes.buffer,
+          frames: splitEncapsulatedFrames(bytes, frames),
+        };
+      return split.frames;
+    };
+    let first: { frame: number; precision?: number } | undefined;
+    return frameGroups(frames).map(({ firstFrame, frames: count }) => ({
+      firstFrame,
+      frames: count,
+      range,
+      decode: async (bytes, signal) => {
+        const group = codestreams(bytes).slice(firstFrame, firstFrame + count);
+        const { precision, ...pixels } = await run(
+          {
+            ...job,
+            firstFrame,
+            frames: group.map(ownedBytes),
+            formats: frameFormats(format, instance.dataset, count, firstFrame),
+          },
+          signal
+        );
+        first ??= { frame: firstFrame, precision };
+        if (precision !== first.precision)
+          throw differingFrame(CODEC_NAMES[name], firstFrame, first.frame);
+        return pixels;
       },
-    ];
+    }));
   },
 });
 
@@ -205,12 +243,12 @@ export function createCodecDecoders(
             signal
           ),
       }),
-      htj2k: codecDecoder('htj2k', pool),
-      jpeg: codecDecoder('jpeg', pool),
-      jpeg2000: codecDecoder('jpeg2000', pool),
-      jpegLossless: codecDecoder('jpegLossless', pool),
-      jpegLs: codecDecoder('jpegLs', pool),
-      rle: codecDecoder('rle', pool),
+      htj2k: codecDecoder('htj2k', pool.run),
+      jpeg: codecDecoder('jpeg', pool.run),
+      jpeg2000: codecDecoder('jpeg2000', pool.run),
+      jpegLossless: codecDecoder('jpegLossless', pool.run),
+      jpegLs: codecDecoder('jpegLs', pool.run),
+      rle: codecDecoder('rle', pool.run),
     },
     dispose: pool.dispose,
   };

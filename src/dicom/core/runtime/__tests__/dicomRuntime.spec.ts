@@ -8,6 +8,7 @@ import { getDatasetTag } from '../../metadata/datasetAccess';
 import { fromBlob } from '../../source/byteSource';
 import { pixelInstance } from '../../pixels/__tests__/pixelFixture';
 import { syntheticSlice } from '@/tests/dicomSourceFixtures';
+import { encapsulatedPixelData } from '@/tests/specs/syntheticDicom';
 
 const signal = () => new AbortController().signal;
 
@@ -56,7 +57,8 @@ async function decodeOn(codecs: ReturnType<typeof createCodecDecoders>) {
   const { instance } = await pixelInstance({ rows: 1, columns: 1 });
   const units = codecs.decoders.rle.plan(instance, Uint16Array);
   if ('declined' in units) throw new Error(units.declined);
-  return async (abort = signal()) => units[0].decode(new Uint8Array(1), abort);
+  const bytes = encapsulatedPixelData({ frames: [[new Uint8Array(2)]] });
+  return async (abort = signal()) => units[0].decode(bytes, abort);
 }
 
 describe('DICOM runtime', () => {
