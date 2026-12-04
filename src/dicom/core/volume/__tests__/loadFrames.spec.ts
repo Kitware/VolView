@@ -282,7 +282,10 @@ describe('loadVolume with native frames', () => {
     });
 
     expect(
-      lanes.jobs.map(({ codec, frameCount }) => [codec, frameCount])
+      lanes.jobs.map((job) => [
+        job.codec,
+        job.codec === 'native' && job.frameCount,
+      ])
     ).toEqual([['native', FRAMES]]);
     expect(Array.from(volume.data)).toEqual(words);
   });

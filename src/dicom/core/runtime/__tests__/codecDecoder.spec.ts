@@ -6,6 +6,7 @@ import {
   type CodecLane,
 } from '../codecDecoder';
 import {
+  decodeEncapsulatedFrames,
   finishCodecFrames,
   type CodecJob,
   type DecodedFrames,
@@ -16,6 +17,7 @@ import { decodeNativeFramesJob } from '../../pixels/nativeFrame';
 import type { PixelDecoder } from '../../pixels/pixelDecoder';
 import type { VolumeBufferConstructor } from '../../volume/pixelFormat';
 import type { NativePixelOptions } from '@/tests/nativePixelDicom';
+import { encapsulatedPixelData } from '@/tests/specs/syntheticDicom';
 
 const HTJ2K_LOSSLESS = '1.2.840.10008.1.2.4.201';
 
@@ -52,16 +54,42 @@ const YBR = Uint8Array.from([
 ]);
 const YBR_AS_RGB = [128, 128, 128, 254, 0, 0, 0, 255, 1, 0, 0, 254];
 
-/** The pixels the decoder's one unit decodes for `instance`. */
+/** The pixels the decoder's one unit decodes for `instance` from these frames. */
 async function decodeWhole(
   decoder: PixelDecoder,
   instance: Instance,
-  Target: VolumeBufferConstructor
+  Target: VolumeBufferConstructor,
+  codestreams?: readonly Uint8Array[]
 ) {
   const units = decoder.plan(instance, Target);
   if ('declined' in units) throw new Error(units.declined);
-  return units[0].decode(new Uint8Array(8), new AbortController().signal);
+  const [unit] = units;
+  const frames = (
+    codestreams ?? Array.from({ length: unit.frames }, () => new Uint8Array(2))
+  ).map((frame) => [frame]);
+  return unit.decode(
+    encapsulatedPixelData({ frames }),
+    new AbortController().signal
+  );
 }
+
+/** Codestreams of this many bytes that each repeat their frame's one sample. */
+const repeatedSamples = (samples: readonly number[], bytes: number) =>
+  samples.map((sample) => new Uint8Array(bytes).fill(sample));
+
+/** Decodes a frame that repeats a byte to that one sample, at `precision`. */
+const repeatedByteCodec =
+  (job: CodecJob, precision: (sample: number) => number = () => 8) =>
+  (frame: Uint8Array) => ({
+    shape: job.shape,
+    precision: precision(frame[0]),
+    samples: frame.slice(0, 1),
+  });
+
+const EIGHT_SAMPLES = [10, 11, 12, 13, 14, 15, 16, 17];
+
+const eightFrames = () =>
+  encapsulatedInstance({ rows: 1, columns: 1, bitsAllocated: 8, frames: 8 });
 
 /** The header of an instance whose Pixel Data is encapsulated. */
 async function encapsulatedInstance(options: NativePixelOptions) {
@@ -239,7 +267,8 @@ describe('codec decoders', () => {
     };
     const lane: CodecLane = {
       run: async (job) => {
-        jobs.push({ ...job, value: job.value.length });
+        if (job.codec !== 'native')
+          jobs.push({ ...job, frames: job.frames.length });
         return finished;
       },
       reset: () => {},
@@ -264,8 +293,8 @@ describe('codec decoders', () => {
     expect(jobs).toEqual([
       {
         codec: 'rle',
-        value: 8,
-        frameCount: 2,
+        frames: 2,
+        firstFrame: 0,
         shape: { columns: 3, rows: 2, components: 1, bytesPerSample: 2 },
         photometricInterpretation: 'MONOCHROME2',
         formats: [frameFormat],
@@ -356,5 +385,81 @@ describe('codec decoders', () => {
 
     expect(Array.from(pixels.data)).toEqual([7]);
     expect(workers).toEqual([{ terminated: true }, { terminated: true }]);
+  });
+
+  it('decodes batches of frames on every worker and joins them in frame order', async () => {
+    const batches: number[][] = [];
+    const held: Array<() => void> = [];
+    // Each lane holds its result until every worker has one, then they finish last first.
+    const createLane = (): CodecLane => ({
+      run: (job) =>
+        new Promise((resolve) => {
+          if (job.codec === 'native') throw new Error('not a codec job');
+          batches.push([job.firstFrame, job.frames.length]);
+          const frames = decodeEncapsulatedFrames(
+            'RLE',
+            repeatedByteCodec(job),
+            job
+          );
+          held.push(() => resolve(finishCodecFrames('RLE', job, frames)));
+          if (held.length === 4) held.reverse().forEach((finish) => finish());
+        }),
+      reset: () => {},
+    });
+    const { rle } = createCodecDecoders(4, createLane).decoders;
+
+    const pixels = await decodeWhole(
+      rle,
+      await eightFrames(),
+      Uint8Array,
+      repeatedSamples(EIGHT_SAMPLES, 32 * 1024)
+    );
+
+    expect(batches.sort(([a], [b]) => a - b)).toEqual([
+      [0, 2],
+      [2, 2],
+      [4, 2],
+      [6, 2],
+    ]);
+    expect(Array.from(pixels.data)).toEqual(EIGHT_SAMPLES);
+    expect(pixels).toMatchObject({ size: [1, 1, 8], range: [[10, 17]] });
+    expect(pixels.frameRanges).toEqual(
+      EIGHT_SAMPLES.map((sample) => [sample, sample])
+    );
+  });
+
+  it.each([
+    [
+      'a frame that does not decode by its place in the instance',
+      15,
+      () => {
+        throw new Error('corrupt');
+      },
+      'RLE frame 6 did not decode: corrupt',
+    ],
+    [
+      'the first frame of a batch whose depth differs from frame 1',
+      14,
+      () => 12,
+      'RLE frame 5 differs in size or depth from frame 1',
+    ],
+  ])('names %s', async (_name, firstLate, late, message) => {
+    const lane = finishingLane((job) =>
+      decodeEncapsulatedFrames(
+        'RLE',
+        repeatedByteCodec(job, (sample) => (sample < firstLate ? 8 : late())),
+        job
+      )
+    );
+    const { rle } = createCodecDecoders(4, lane).decoders;
+
+    await expect(
+      decodeWhole(
+        rle,
+        await eightFrames(),
+        Uint8Array,
+        repeatedSamples(EIGHT_SAMPLES, 32 * 1024)
+      )
+    ).rejects.toThrow(message);
   });
 });

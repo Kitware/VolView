@@ -1,5 +1,5 @@
 import { volumeBufferType, type VolumeBufferName } from '../volume/pixelFormat';
-import { splitEncapsulatedFrames } from './encapsulatedFrames';
+import type { DecodedPixels } from './pixelDecoder';
 import {
   decodeNativeFrames,
   type NativeFramesJob,
@@ -40,9 +40,10 @@ export type CodecName = keyof typeof CODEC_NAMES;
 
 export type CodecJob = Readonly<{
   codec: CodecName;
-  /** The encapsulated Pixel Data value. */
-  value: Uint8Array;
-  frameCount: number;
+  /** Consecutive frames' codestreams, each alone in its buffer. */
+  frames: readonly Uint8Array[];
+  /** The instance's index of the first of `frames`, for messages. */
+  firstFrame: number;
   /** The header's frame shape, for codestreams that do not state their own. */
   shape: FrameShape;
   /** The header's, for codestreams that do not state their color space. */
@@ -54,6 +55,9 @@ export type CodecJob = Readonly<{
   /** The element type the finished samples are stored in. */
   target: VolumeBufferName;
 }>;
+
+/** What a codec worker returns, with the codestream precision of a codec's frames. */
+export type CodecPixels = DecodedPixels & Readonly<{ precision?: number }>;
 
 /** A codec's job, or uncompressed frames the native decoder reads as one unit. */
 export type CodecWorkerJob =
@@ -73,32 +77,33 @@ const reasonOf = (error: unknown) => {
   return typeof error === 'string' ? error : 'the codec gave no reason';
 };
 
-/** Decodes the frames of an encapsulated Pixel Data value. */
+export const differingFrame = (name: string, frame: number, first: number) =>
+  new Error(
+    `${name} frame ${frame + 1} differs in size or depth from frame ${first + 1}`
+  );
+
+/** Decodes a job's encapsulated frames. */
 export function decodeEncapsulatedFrames(
   name: string,
   decodeFrame: FrameCodec,
-  { value, frameCount }: Pick<CodecJob, 'value' | 'frameCount'>
+  { frames: codestreams, firstFrame }: Pick<CodecJob, 'frames' | 'firstFrame'>
 ): DecodedFrames {
-  const frames = splitEncapsulatedFrames(value, frameCount).map(
-    (frame, index) => {
-      try {
-        return decodeFrame(frame);
-      } catch (error) {
-        // The reason goes in the message: a cause does not cross from a worker.
-        throw new Error(
-          `${name} frame ${index + 1} did not decode: ${reasonOf(error)}`
-        );
-      }
+  const frames = codestreams.map((frame, index) => {
+    try {
+      return decodeFrame(frame);
+    } catch (error) {
+      // The reason goes in the message: a cause does not cross from a worker.
+      throw new Error(
+        `${name} frame ${firstFrame + index + 1} did not decode: ${reasonOf(error)}`
+      );
     }
-  );
+  });
   const [{ shape, precision, samples }] = frames;
   const mismatch = frames.findIndex(
     (frame) => !sameShape(frame.shape, shape) || frame.precision !== precision
   );
   if (mismatch >= 0)
-    throw new Error(
-      `${name} frame ${mismatch + 1} differs in size or depth from frame 1`
-    );
+    throw differingFrame(name, firstFrame + mismatch, firstFrame);
   const bytes = new Uint8Array(samples.length * frames.length);
   frames.forEach((frame, index) =>
     bytes.set(frame.samples, index * samples.length)
@@ -125,17 +130,21 @@ const holding = (formats: readonly NativePixelFormat[], precision: number) =>
       }))
     : formats;
 
-/** A job's decoded frames finished as native ones, in its target element type. */
+/**
+ * A job's decoded frames finished as native ones, in its target element type,
+ * with the codestream precision that jobs of one instance must share.
+ */
 export function finishCodecFrames(
   name: string,
   job: CodecJob,
   decoded: DecodedFrames
 ) {
   checkShape(name, decoded, job.shape);
-  return decodeNativeFrames(
+  const pixels = decodeNativeFrames(
     decoded.bytes,
     job.keepsPrecision ? holding(job.formats, decoded.precision) : job.formats,
     volumeBufferType(job.target),
-    job.frameCount
+    job.frames.length
   );
+  return { ...pixels, precision: decoded.precision };
 }
