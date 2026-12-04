@@ -290,12 +290,11 @@ export const useDICOMStore = defineStore('dicom', {
       const studyKey = study.StudyInstanceUID;
       const volumeKey = volume.VolumeID;
 
-      if (!this.patientInfo.has(patientKey)) {
-        this.patientInfo.set(patientKey, patient);
-        this.patientStudies.set(patientKey, []);
-      }
-
       if (!this.studyInfo.has(studyKey)) {
+        if (!this.patientInfo.has(patientKey)) {
+          this.patientInfo.set(patientKey, patient);
+          this.patientStudies.set(patientKey, []);
+        }
         this.studyInfo.set(studyKey, study);
         this.studyVolumes.set(studyKey, []);
         this.studyPatient.set(studyKey, patientKey);
