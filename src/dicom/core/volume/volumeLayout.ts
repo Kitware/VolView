@@ -237,6 +237,7 @@ export function volumeLayout(
     ...shape,
     origin: geometry.position,
     direction: geometry.direction,
+    reconstruction: geometry.reconstruction,
     spacing: allocationSpacing(sources[0].dataset, geometry),
     bufferType: getVolumeBufferType(sources.flatMap(bufferFormats)),
   };

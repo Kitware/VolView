@@ -56,12 +56,11 @@ const decodeOCT: WholeInstanceDecode = ({ instance, bytes }) => {
 };
 
 /** Uses synthetic pixels and the production header reader without a WASM worker. */
-export async function createOCTFixture(
-  options: { scanPattern?: string; deferDecode?: boolean } = {}
-) {
-  const bytes = Uint8Array.from(
-    createSyntheticOCT({ scanPattern: options.scanPattern })
-  );
+export async function createOCTFixture({
+  deferDecode,
+  ...synthetic
+}: Parameters<typeof createSyntheticOCT>[0] & { deferDecode?: boolean } = {}) {
+  const bytes = Uint8Array.from(createSyntheticOCT(synthetic));
   const instance = await readFixtureInstance(
     new File([bytes], 'synthetic-oct.dcm')
   );
@@ -69,7 +68,7 @@ export async function createOCTFixture(
   const decodeGate = new Promise<void>((resolve) => {
     releaseDecode = resolve;
   });
-  if (!options.deferDecode) releaseDecode();
+  if (!deferDecode) releaseDecode();
   const image = new DicomVolumeImage({
     runtime: createDicomRuntime(
       decodingWith(async (request, signal) => {

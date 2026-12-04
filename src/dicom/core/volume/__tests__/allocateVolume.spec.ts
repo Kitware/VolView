@@ -91,6 +91,22 @@ describe('allocateVolume', () => {
     expect(sliceValues(volume)).toEqual([7, undefined]);
   });
 
+  it('keeps the decoded frames of a partly loaded multi-frame instance whose copy was supplied again', async () => {
+    const instance = await readHeader(
+      nativePixelDicom({ rows: 1, columns: 1, frames: 5 })
+    );
+    const previous = allocateVolume(plannedUpdate([instance]));
+    [1, 2, 4].forEach((slice) => {
+      previous.data[slice] = 10 + slice;
+      previous.loaded[slice] = 1;
+    });
+
+    const volume = allocateVolume(plannedUpdate([instance]), previous);
+
+    expect([...volume.loaded]).toEqual([0, 1, 1, 0, 1]);
+    expect([...volume.data]).toEqual([0, 11, 12, 0, 14]);
+  });
+
   it('keeps an irregular stack in order', () => {
     const members = [3, 0, 1].map((z) => pixelSlice(z));
     const volume = allocated(members);

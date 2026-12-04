@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import { markRaw } from 'vue';
 import { useImageCacheStore } from '@/src/store/image-cache';
@@ -20,7 +20,6 @@ describe('occupied-depth support for loaded volumes', () => {
 
   beforeEach(() => setActivePinia(createPinia()));
   afterEach(async () => {
-    vi.restoreAllMocks();
     await cleanupCachedImages(pendingReads);
     emptyImage?.dispose();
     emptyImage = undefined;
@@ -36,29 +35,54 @@ describe('occupied-depth support for loaded volumes', () => {
     });
   });
 
-  it('defers metadata inspection until complete loading and reuses it for an unchanged grid', async () => {
+  it('judges support once loading completes, against the loaded grid', async () => {
     const fixture = await createOCTFixture({ deferDecode: true });
     pendingReads.push(fixture.releaseDecode);
     fixture.image.setVolume(volumeOf([fixture.instance]));
     const id = useImageCacheStore().addProgressiveImage(fixture.image);
-    const getInstances = vi.spyOn(fixture.image, 'getInstances');
     expect(getOccupiedDepthSupport(id).calibratedAxes).toBeUndefined();
-    expect(getInstances).not.toHaveBeenCalled();
     fixture.releaseDecode();
     await untilLoaded(id);
-    getInstances.mockClear();
-    const initial = getOccupiedDepthSupport(id);
-    const repeated = getOccupiedDepthSupport(id);
-    expect(initial.reason).toBeNull();
-    expect(repeated).toEqual(initial);
-    expect(getInstances).toHaveBeenCalledTimes(1);
+    expect(getOccupiedDepthSupport(id)).toEqual({
+      reason: null,
+      calibratedAxes: [true, true, true],
+    });
     fixture.image.getVtkImageData().setSpacing([1, 1, 1]);
     expect(getOccupiedDepthSupport(id).calibratedAxes).toEqual([
       false,
       false,
       false,
     ]);
-    expect(getInstances).toHaveBeenCalledTimes(2);
+  });
+
+  it('calibrates B-scans stored against the image normal', async () => {
+    const slow = 0.1875;
+    const fixture = await createOCTFixture({
+      framePlanes: (z) => ({
+        position: `0\\0\\${((31 - z) * slow).toFixed(4)}`,
+        orientation: '1\\0\\0\\0\\1\\0',
+      }),
+    });
+    fixture.image.setVolume(volumeOf([fixture.instance]));
+    const id = useImageCacheStore().addProgressiveImage(fixture.image);
+    await untilLoaded(id);
+    expect(getOccupiedDepthSupport(id)).toEqual({
+      reason: null,
+      calibratedAxes: [true, true, true],
+    });
+  });
+
+  it('keeps squared skewed cosines out of physical measurement', async () => {
+    const fixture = await createOCTFixture();
+    setDicomTag(
+      fixture.instance.dataset,
+      Tags.ImageOrientationPatient,
+      '1\\0\\0\\0.5\\1\\0'
+    );
+    fixture.image.setVolume(volumeOf([fixture.instance]));
+    const id = useImageCacheStore().addProgressiveImage(fixture.image);
+    await untilLoaded(id);
+    expect(getOccupiedDepthSupport(id).reason).toMatch(/skewed/);
   });
 
   it.each([

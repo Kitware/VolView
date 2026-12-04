@@ -4,6 +4,7 @@ import {
   type InstanceCollectionUpdate,
 } from '../collections/instanceRegistry';
 import type { VolumeBuffer } from './pixelFormat';
+import type { Reconstruction } from '../collections/reconstructVolume';
 import { planVolumeAllocation } from './volumeLayout';
 
 type Triple = [number, number, number];
@@ -25,6 +26,7 @@ export type Volume = Readonly<{
   /** Row-major 3x3: row direction, column direction, slice direction. */
   direction: readonly number[];
   spacing: Vector3;
+  reconstruction: Reconstruction;
   /** Allocation warnings as [title, details]. */
   warnings: ReadonlyArray<readonly [string, string]>;
   data: VolumeBuffer;
@@ -63,13 +65,19 @@ function copyMember(
   const source = memberSpan(previous, from);
   const target = memberSpan(volume, member);
   const sameLength = source.end - source.first === target.end - target.first;
-  if (!sameLength || !memberLoaded(previous, from)) return;
+  if (!sameLength) return;
   const length = sliceLength(volume);
-  volume.data.set(
-    previous.data.subarray(source.first * length, source.end * length),
-    target.first * length
-  );
-  volume.loaded.fill(1, target.first, target.end);
+  const loaded = previous.loaded.subarray(source.first, source.end);
+  for (const { first, end } of loadedRuns(loaded)) {
+    volume.data.set(
+      previous.data.subarray(
+        (source.first + first) * length,
+        (source.first + end) * length
+      ),
+      (target.first + first) * length
+    );
+    volume.loaded.fill(1, target.first + first, target.first + end);
+  }
 }
 
 // Decoded slices follow their instance, whose slot may have moved.
@@ -86,8 +94,8 @@ function copyDecoded(volume: Volume, previous: Volume) {
 
 /**
  * Allocates the volume a planned image collection fills. With `previous`,
- * slices already decoded there are copied across, so growth never decodes
- * again.
+ * slices already decoded there are copied across when the slice shape and
+ * element type are unchanged.
  */
 export function allocateVolume(
   update: Pick<InstanceCollectionUpdate, 'collection' | 'members'>,
@@ -108,6 +116,7 @@ export function allocateVolume(
     origin: (layout.origin ?? [0, 0, 0]) as Triple,
     direction: layout.direction ?? IDENTITY,
     spacing: layout.spacing as Triple,
+    reconstruction: layout.reconstruction,
     warnings,
     data: new layout.bufferType(columns * rows * slices * samplesPerPixel),
     loaded: new Uint8Array(slices),
