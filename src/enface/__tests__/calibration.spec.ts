@@ -3,7 +3,7 @@ import { Tags } from '@/src/dicom/core/metadata/dicomTags';
 import { datasetFromTags, instanceFor } from '@/tests/dicomDataset';
 import { toVtkImageData } from '@/src/dicom/vtk/volumeImage';
 import { volumeOf } from '@/tests/unit/octFixture';
-import { OPHTHALMIC_TOMOGRAPHY_SOP } from '@/src/core/streaming/dicom/octMetadataTags';
+import { OPHTHALMIC_TOMOGRAPHY_SOP } from '@/src/core/streaming/dicom/octMetadata';
 import { measureOccupiedDepth } from '@/src/segmentation/measurements/occupiedDepth';
 
 describe('OCT occupied depth through DICOM allocation', () => {
