@@ -17,6 +17,8 @@ export type DecodedPixels = Readonly<{
    * type; computed from `data` when absent.
    */
   range?: ReadonlyArray<readonly [number, number]>;
+  /** Each frame's [min, max] over every component, as `range` measures it. */
+  frameRanges?: ReadonlyArray<readonly [number, number]>;
   /** Why the unit's frames past `size[2]` are absent, when its bytes ran out first. */
   missing?: Error;
 }>;

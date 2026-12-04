@@ -144,7 +144,7 @@ const frameRange = (data: ArrayLike<number>, frame: number, length: number) => {
  * decodes fewer frames than it covers, and the rest fail.
  */
 function write(volume: Volume, unit: Unit, pixels: DecodedPixels) {
-  const { data, size, components, missing } = pixels;
+  const { data, size, components, missing, frameRanges } = pixels;
   const frames =
     missing !== undefined && size[2] < unit.frames ? size[2] : unit.frames;
   const where = framesName(volume, unit.member, unit.firstFrame, frames);
@@ -171,7 +171,9 @@ function write(volume: Volume, unit: Unit, pixels: DecodedPixels) {
       where,
       frames: () =>
         Array.from({ length: frames }, (_, index) => ({
-          range: frameRange(data, index, sliceLength(volume)),
+          range: frameRanges
+            ? { min: frameRanges[index][0], max: frameRanges[index][1] }
+            : frameRange(data, index, sliceLength(volume)),
           rescale: getPixelFormat(dataset, unit.firstFrame + index),
         })),
     }

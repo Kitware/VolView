@@ -322,6 +322,45 @@ describe('readDicomDataset', () => {
   });
 });
 
+describe('findElement', () => {
+  const element = (tag: string, value: string) => ({
+    tag,
+    group: parseInt(tag.slice(0, 4), 16),
+    element: parseInt(tag.slice(4), 16),
+    vr: 'LO',
+    values: { kind: 'text' as const, values: [value] },
+  });
+
+  it('finds the first of a repeated tag', () => {
+    const dataset: DicomDataset = {
+      elements: [
+        element(PATIENT_NAME, 'first'),
+        element(PATIENT_NAME, 'second'),
+      ],
+    };
+
+    expect(findElement(dataset, PATIENT_NAME)?.values).toEqual(
+      element(PATIENT_NAME, 'first').values
+    );
+  });
+
+  it('finds elements added or replaced after an earlier lookup', () => {
+    const dataset: DicomDataset = { elements: [element(PATIENT_NAME, 'a')] };
+    expect(findElement(dataset, PIXEL_SPACING)).toBeUndefined();
+
+    dataset.elements.push(element(PIXEL_SPACING, '1'));
+    expect(findElement(dataset, PIXEL_SPACING)?.values).toEqual(
+      element(PIXEL_SPACING, '1').values
+    );
+
+    dataset.elements = [element(PATIENT_NAME, 'b')];
+    expect(findElement(dataset, PIXEL_SPACING)).toBeUndefined();
+    expect(findElement(dataset, PATIENT_NAME)?.values).toEqual(
+      element(PATIENT_NAME, 'b').values
+    );
+  });
+});
+
 describe('unreadElements', () => {
   it('names each public element, at any depth, whose value was not read', () => {
     const dataset = readPublicDataset(

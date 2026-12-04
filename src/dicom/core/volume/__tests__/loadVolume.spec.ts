@@ -229,6 +229,37 @@ describe('loadVolume', () => {
     expect(sliceValues(volume)).toEqual([0, undefined, 2]);
   });
 
+  it('judges a Float32 volume by the frame ranges a decoder measured before conversion', async () => {
+    const decode = valueDecoder();
+    // 2^24 + 1 rounds to 2^24 in Float32, so only the measured range shows it.
+    const unheld = 2 ** 24 + 1;
+    const decoder: WholeInstanceDecode = async (request, signal) => {
+      const image = await decode(request, signal);
+      return image.data[0] === 1
+        ? {
+            ...image,
+            data: new Float32Array(16).fill(unheld),
+            range: [[unheld, unheld]],
+            frameRanges: [[unheld, unheld]],
+          }
+        : image;
+    };
+    const signed = pixelSlice(1, { tags: { '0028|0103': '1' } });
+    const volume = allocated([pixelSlice(0), signed, pixelSlice(2)]);
+
+    const updates = await loadAll(volume, runtimeWith(decoder));
+
+    expect(volume.data).toBeInstanceOf(Float32Array);
+    expect(updates.find((update) => update.slot === 1)).toMatchObject({
+      error: expect.objectContaining({
+        message: expect.stringContaining(
+          `Its pixel values run from ${unheld} to ${unheld}`
+        ),
+      }),
+    });
+    expect(sliceValues(volume)).toEqual([0, undefined, 2]);
+  });
+
   it('reorders reads around a focus that moves while a slice decodes', async () => {
     const decoded: number[] = [];
     const decode = valueDecoder(decoded);

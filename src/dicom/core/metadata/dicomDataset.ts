@@ -53,8 +53,35 @@ export type DicomDataset = {
 const tagKey = (group: number, element: number) =>
   `${hex4(group)}${hex4(element)}`;
 
-export const findElement = (dataset: DicomDataset, tag: DicomTagKey) =>
-  dataset.elements.find((element) => element.tag === tag);
+type ElementIndex = Readonly<{
+  elements: DicomElement[];
+  length: number;
+  byTag: Map<DicomTagKey, DicomElement>;
+}>;
+
+// Kept off the data set so it is never cloned to a worker with it.
+const elementIndexes = new WeakMap<DicomDataset, ElementIndex>();
+
+const indexElements = (elements: DicomElement[]): ElementIndex => ({
+  elements,
+  length: elements.length,
+  // Reversed so the first of a repeated tag wins, as a search from the front finds it.
+  byTag: new Map(
+    elements.map((element) => [element.tag, element] as const).reverse()
+  ),
+});
+
+/** The first element with this tag, from an index rebuilt when `elements` changes. */
+export function findElement(dataset: DicomDataset, tag: DicomTagKey) {
+  const { elements } = dataset;
+  const cached = elementIndexes.get(dataset);
+  const index =
+    cached?.elements === elements && cached.length === elements.length
+      ? cached
+      : indexElements(elements);
+  if (index !== cached) elementIndexes.set(dataset, index);
+  return index.byTag.get(tag);
+}
 
 export function sequenceItems(dataset: DicomDataset, tag: DicomTagKey) {
   const values = findElement(dataset, tag)?.values;

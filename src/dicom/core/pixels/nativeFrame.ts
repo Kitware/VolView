@@ -257,6 +257,41 @@ const lowAligned = (format: NativePixelFormat) => ({
   littleEndian: PLATFORM_LITTLE_ENDIAN,
 });
 
+/** What masks a word to Bits Stored and sign extends it. */
+const storedBits = ({
+  bitsAllocated,
+  bitsStored,
+  signed,
+}: NativePixelFormat) => ({
+  mask: bitsStored < bitsAllocated ? 2 ** bitsStored - 1 : 0xffffffff,
+  signBit: signed ? 2 ** (bitsStored - 1) : Infinity,
+  wrap: 2 ** bitsStored,
+});
+
+/**
+ * `plainSamples` for grayscale without a Modality LUT, the common case, kept
+ * free of the general loop's per-pixel lookup and indexing.
+ */
+function rescaledGray(
+  words: ArrayLike<number>,
+  samples: VolumeBuffer,
+  format: NativePixelFormat
+) {
+  const { mask, signBit, wrap } = storedBits(format);
+  const { rescaleSlope: slope, rescaleIntercept: intercept } = format;
+  let low = Infinity;
+  let high = -Infinity;
+  for (let index = 0; index < samples.length; index += 1) {
+    const word = (words[index] & mask) >>> 0;
+    const stored = word >= signBit ? word - wrap : word;
+    const value = stored * slope + intercept;
+    samples[index] = value;
+    if (value < low) low = value;
+    if (value > high) high = value;
+  }
+  return [low, high] as [number, number];
+}
+
 /**
  * Samples of a grayscale or interleaved RGB frame: masked to Bits Stored,
  * sign extended and, for grayscale, rescaled. `range` is each component's
@@ -268,8 +303,6 @@ function plainSamples(
   Target: VolumeBufferConstructor
 ) {
   const { rows, columns, samplesPerPixel: components, planar } = format;
-  const { bitsAllocated, signed } = format;
-  const { bitsStored } = format;
   // The Modality LUT module belongs to grayscale; color has no rescale.
   const [slope, intercept] =
     components === 1 ? [format.rescaleSlope, format.rescaleIntercept] : [1, 0];
@@ -279,9 +312,13 @@ function plainSamples(
   const count = pixels * components;
   const words = storedWords(bytes, format, count);
   const samples = new Target(count);
-  const mask = bitsStored < bitsAllocated ? 2 ** bitsStored - 1 : 0xffffffff;
-  const signBit = signed ? 2 ** (bitsStored - 1) : Infinity;
-  const wrap = 2 ** bitsStored;
+  if (components === 1 && !table)
+    return {
+      samples,
+      range: [rescaledGray(words, samples, format)],
+      components,
+    };
+  const { mask, signBit, wrap } = storedBits(format);
   const range = Array.from({ length: components }, (_, component) => {
     const first = planar ? component * pixels : component;
     const stride = planar ? 1 : components;
@@ -489,7 +526,20 @@ export function decodeNativeFrames(
       [Infinity, -Infinity] as const
     )
   );
-  return { data, size: [columns, rows, frames], components, range };
+  const frameRanges = ranges.map(
+    (frameRange) =>
+      [
+        Math.min(...frameRange.map(([low]) => low)),
+        Math.max(...frameRange.map(([, high]) => high)),
+      ] as const
+  );
+  return {
+    data,
+    size: [columns, rows, frames],
+    components,
+    range,
+    frameRanges,
+  };
 }
 
 /** Back-to-back frames as `decodeNativeFrames` takes them, in a form a worker can be sent. */
