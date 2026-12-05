@@ -1,26 +1,17 @@
-import { Tags } from '@/src/core/dicomTags';
+import { getFrameTag } from '@/src/dicom/core/metadata/functionalGroups';
+import { Tags } from '@/src/dicom/core/metadata/dicomTags';
+import { parseDicomNumbers } from '@/src/dicom/core/utils';
+import type { DicomDataset } from '@/src/dicom/core/metadata/dicomDataset';
 
-type DicomMetadata = Iterable<readonly [string, string]> | null | undefined;
-
-const decimal = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
-
-const parseValues = (value?: string) =>
-  value
-    ?.split('\\')
-    .map((token) => (decimal.test(token.trim()) ? Number(token) : NaN)) ?? [];
-
-function readWindow(metadata: DicomMetadata) {
-  if (!metadata) return undefined;
-  const tags = Object.fromEntries(metadata);
-  const centers = parseValues(tags[Tags.WindowLevel]);
-  const widths = parseValues(tags[Tags.WindowWidth]);
+function readWindow(dataset: DicomDataset) {
+  const centers = parseDicomNumbers(getFrameTag(dataset, Tags.WindowLevel));
+  const widths = parseDicomNumbers(getFrameTag(dataset, Tags.WindowWidth));
   const voiFunction =
-    tags[Tags.VOILUTFunction]?.trim().toUpperCase() || 'LINEAR';
+    getFrameTag(dataset, Tags.VOILUTFunction)?.trim().toUpperCase() || 'LINEAR';
   if (
-    !centers.length ||
-    centers.length !== widths.length ||
-    !centers.every(Number.isFinite) ||
-    !widths.every((width) => Number.isFinite(width) && width > 0) ||
+    centers === undefined ||
+    centers.length !== widths?.length ||
+    !widths.every((width) => width > 0) ||
     !['LINEAR', 'LINEAR_EXACT'].includes(voiFunction)
   )
     return undefined;
@@ -28,9 +19,9 @@ function readWindow(metadata: DicomMetadata) {
 }
 
 export function getConsistentDicomWindowRange(
-  metadata: readonly DicomMetadata[]
+  datasets: readonly DicomDataset[]
 ): [number, number] | undefined {
-  const windows = metadata.map(readWindow);
+  const windows = datasets.map(readWindow);
   const first = windows[0];
   if (
     !first ||

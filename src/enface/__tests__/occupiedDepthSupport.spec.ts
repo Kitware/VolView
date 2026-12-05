@@ -1,61 +1,88 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import { markRaw } from 'vue';
-import DicomChunkImage from '@/src/core/streaming/dicomChunkImage';
 import { useImageCacheStore } from '@/src/store/image-cache';
 import { getOccupiedDepthSupport } from '@/src/enface/occupiedDepthSupport';
-import { createOCTFixture } from '@/tests/unit/octFixture';
+import { createOCTFixture, volumeOf } from '@/tests/unit/octFixture';
 import { cleanupCachedImages } from '@/tests/unit/imageCacheCleanup';
 import { untilLoaded } from '@/src/composables/untilLoaded';
-import { Tags } from '@/src/core/dicomTags';
-import { Chunk } from '@/src/core/streaming/chunk';
+import { Tags } from '@/src/dicom/core/metadata/dicomTags';
+import { datasetFromTags } from '@/tests/dicomDataset';
+import {
+  removeDicomTag,
+  setDicomSequence,
+  setDicomTag,
+} from './dicomMetadataFixture';
 
 describe('occupied-depth support for loaded volumes', () => {
   const pendingReads: (() => void)[] = [];
-  let emptyImage: DicomChunkImage | undefined;
+  let emptyImage: { dispose: () => void } | undefined;
 
   beforeEach(() => setActivePinia(createPinia()));
   afterEach(async () => {
-    vi.restoreAllMocks();
     await cleanupCachedImages(pendingReads);
     emptyImage?.dispose();
     emptyImage = undefined;
   });
 
-  it('reports no measurement blocker while a cached DICOM image has no metadata chunks', () => {
-    emptyImage = new DicomChunkImage();
-    useImageCacheStore().imageById.pending = markRaw(emptyImage);
+  it('reports no measurement blocker while a cached DICOM image has no volume yet', async () => {
+    const { image } = await createOCTFixture();
+    emptyImage = image;
+    useImageCacheStore().imageById.pending = markRaw(image);
     expect(getOccupiedDepthSupport('pending')).toEqual({
       reason: null,
       calibratedAxes: undefined,
     });
   });
 
-  it('defers metadata inspection until complete loading and reuses it for an unchanged grid', async () => {
-    const fixture = createOCTFixture({ deferDecode: true });
+  it('judges support once loading completes, against the loaded grid', async () => {
+    const fixture = await createOCTFixture({ deferDecode: true });
     pendingReads.push(fixture.releaseDecode);
+    fixture.image.setVolume(volumeOf([fixture.instance]));
     const id = useImageCacheStore().addProgressiveImage(fixture.image);
-    await fixture.chunk.loadMeta();
-    await fixture.image.addChunks([fixture.chunk]);
-    const chunks = vi.spyOn(fixture.image, 'getChunks');
     expect(getOccupiedDepthSupport(id).calibratedAxes).toBeUndefined();
-    expect(chunks).not.toHaveBeenCalled();
-    fixture.image.startLoad();
     fixture.releaseDecode();
     await untilLoaded(id);
-    chunks.mockClear();
-    const initial = getOccupiedDepthSupport(id);
-    const repeated = getOccupiedDepthSupport(id);
-    expect(initial.reason).toBeNull();
-    expect(repeated).toEqual(initial);
-    expect(chunks).toHaveBeenCalledTimes(1);
+    expect(getOccupiedDepthSupport(id)).toEqual({
+      reason: null,
+      calibratedAxes: [true, true, true],
+    });
     fixture.image.getVtkImageData().setSpacing([1, 1, 1]);
     expect(getOccupiedDepthSupport(id).calibratedAxes).toEqual([
       false,
       false,
       false,
     ]);
-    expect(chunks).toHaveBeenCalledTimes(2);
+  });
+
+  it('calibrates B-scans stored against the image normal', async () => {
+    const slow = 0.1875;
+    const fixture = await createOCTFixture({
+      framePlanes: (z) => ({
+        position: `0\\0\\${((31 - z) * slow).toFixed(4)}`,
+        orientation: '1\\0\\0\\0\\1\\0',
+      }),
+    });
+    fixture.image.setVolume(volumeOf([fixture.instance]));
+    const id = useImageCacheStore().addProgressiveImage(fixture.image);
+    await untilLoaded(id);
+    expect(getOccupiedDepthSupport(id)).toEqual({
+      reason: null,
+      calibratedAxes: [true, true, true],
+    });
+  });
+
+  it('keeps squared skewed cosines out of physical measurement', async () => {
+    const fixture = await createOCTFixture();
+    setDicomTag(
+      fixture.instance.dataset,
+      Tags.ImageOrientationPatient,
+      '1\\0\\0\\0.5\\1\\0'
+    );
+    fixture.image.setVolume(volumeOf([fixture.instance]));
+    const id = useImageCacheStore().addProgressiveImage(fixture.image);
+    await untilLoaded(id);
+    expect(getOccupiedDepthSupport(id).reason).toMatch(/skewed/);
   });
 
   it.each([
@@ -64,35 +91,23 @@ describe('occupied-depth support for loaded volumes', () => {
   ])(
     'calibrates ultrasound with $regionCount regions without PixelSpacing: $calibrated',
     async ({ regionCount, calibrated }) => {
-      const fixture = createOCTFixture();
-      await fixture.chunk.loadMeta();
-      const metadata = fixture.chunk.metadata!.filter(
-        ([tag]) => ![Tags.Modality, Tags.PixelSpacing].includes(tag)
+      const fixture = await createOCTFixture();
+      const { dataset } = fixture.instance;
+      removeDicomTag(dataset, Tags.PixelSpacing);
+      setDicomTag(dataset, Tags.Modality, 'US');
+      const region = datasetFromTags([
+        [Tags.PhysicalUnitsXDirection, '3'],
+        [Tags.PhysicalUnitsYDirection, '3'],
+        [Tags.PhysicalDeltaX, '0.002'],
+        [Tags.PhysicalDeltaY, '0.00104'],
+      ]);
+      setDicomSequence(
+        dataset,
+        Tags.SequenceOfUltrasoundRegions,
+        Array.from({ length: regionCount }, () => region)
       );
-      metadata.push([Tags.Modality, 'US']);
-      const blob = fixture.chunk.metaBlob!;
-      const chunk = new Chunk({
-        metaLoader: {
-          meta: metadata,
-          metaBlob: blob,
-          ultrasoundRegions: {
-            regionCount,
-            region: {
-              physicalUnitsXDirection: 3,
-              physicalUnitsYDirection: 3,
-              physicalDeltaX: 0.002,
-              physicalDeltaY: 0.00104,
-            },
-          },
-          load: () => {},
-          stop: () => {},
-        },
-        dataLoader: { data: blob, load: () => {}, stop: () => {} },
-      });
-      fixture.chunk.dispose();
+      fixture.image.setVolume(volumeOf([fixture.instance]));
       const id = useImageCacheStore().addProgressiveImage(fixture.image);
-      await fixture.image.addChunks([chunk]);
-      fixture.image.startLoad();
       await untilLoaded(id);
       expect(fixture.image.getVtkImageData().getSpacing()[1]).toBeCloseTo(
         0.0104,
