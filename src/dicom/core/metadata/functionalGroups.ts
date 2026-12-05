@@ -24,11 +24,19 @@ const IMAGE_MACROS = new Map([
   [Tags.VOILUTFunction, FRAME_VOI_LUT],
 ]);
 
-const macroValue = (
+// A value that is only padding declares nothing, so the next source applies.
+function macroValue(
   group: DicomDataset | undefined,
   macro: string,
   tag: string
-) => (group ? getDatasetTag(sequenceItems(group, macro)[0], tag) : undefined);
+) {
+  const value = group
+    ? getDatasetTag(sequenceItems(group, macro)[0], tag)
+    : undefined;
+  return value !== undefined && trimDicomPadding(value) !== ''
+    ? value
+    : undefined;
+}
 
 /**
  * Image attributes have specific Functional Group paths. Unrelated nested

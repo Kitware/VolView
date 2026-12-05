@@ -61,15 +61,19 @@ export function multiframeGeometry(metadata: DicomDataset, count: number) {
     frames.at(-1)!.position
   );
   const reconstruction = reconstructVolume(frames, direction);
+  const declared = frames.flatMap(({ orientation }) =>
+    orientation === undefined ? [] : [orientation]
+  );
+  // Positions are judged along the orientation, which an unpositioned OCT
+  // raster does without.
+  const oriented =
+    declared.length === frames.length || unpositionedOct(metadata, frames);
   const readable =
     groups.length === count &&
     singleSpatialStack(groups) &&
-    frames.every(
-      (frame) =>
-        frame.pixelSpacing !== undefined &&
-        first.orientation !== undefined &&
-        frame.orientation !== undefined &&
-        orientationsAgree(first.orientation, frame.orientation)
+    oriented &&
+    declared.every((orientation) =>
+      orientationsAgree(declared[0], orientation)
     );
   const validated = (): Reconstruction => {
     if (readable && unpositionedOct(metadata, frames))
@@ -88,11 +92,7 @@ export function multiframeGeometry(metadata: DicomDataset, count: number) {
     reconstruction: validated(),
     // Frames that are no one stack already warn, so only a stack is judged
     // for lean.
-    frameOrientations: readable
-      ? frames.flatMap(({ orientation }) =>
-          orientation === undefined ? [] : [orientation]
-        )
-      : [],
+    frameOrientations: readable ? declared : [],
     framePositions: readable ? frames.map(({ position }) => position) : [],
   };
 }
