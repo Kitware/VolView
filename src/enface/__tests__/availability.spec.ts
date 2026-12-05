@@ -1,18 +1,51 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import { computed, markRaw, nextTick } from 'vue';
-import DicomChunkImage from '@/src/core/streaming/dicomChunkImage';
+import DicomVolumeImage from '@/src/core/streaming/dicomVolumeImage';
 import { useImageCacheStore } from '@/src/store/image-cache';
 import { getEnFaceUnavailableReason } from '@/src/enface/availability';
-import { createOCTFixture } from '@/tests/unit/octFixture';
+import {
+  createOCTFixture,
+  readFixtureInstance,
+  volumeOf,
+} from '@/tests/unit/octFixture';
 import { cleanupCachedImages } from '@/tests/unit/imageCacheCleanup';
 import { untilLoaded } from '@/src/composables/untilLoaded';
 import vtkImageData from '@kitware/vtk.js/Common/DataModel/ImageData';
 import vtkDataArray from '@kitware/vtk.js/Common/Core/DataArray';
-import { Tags } from '@/src/core/dicomTags';
+import { Tags } from '@/src/dicom/core/metadata/dicomTags';
+import { setDicomTag } from './dicomMetadataFixture';
+import reference from '@/tests/fixtures/oct/reference.json';
+import {
+  createSyntheticOCT,
+  element,
+  enhancedFile,
+  syntheticScalars,
+} from '@/tests/fixtures/oct/dicom';
+
+const [, , SLOW] = reference.spacing;
+const SHARED_ORIENTATION = '52009229.00209116.00200037';
+const LAST_POSITION = '52009230[-1].00209113.00200032';
+const OPT = element('00080060', 'CS', 'OPT');
+const along = (z: number) => `0\\0\\${z}`;
+
+// Two B-scans with no Plane Position, as some devices write them.
+const unpositioned = (
+  options: Parameters<typeof createSyntheticOCT>[0] = {}
+) => ({
+  frameCount: 2,
+  scalars: syntheticScalars().subarray(0, 2 * 128 * 222),
+  ...options,
+  omit: [
+    '00200032',
+    '52009230[0].00209113',
+    '52009230[1].00209113',
+    ...(options.omit ?? []),
+  ],
+});
 
 describe('OCT view availability', () => {
-  let emptyImage: DicomChunkImage | undefined;
+  let emptyImage: DicomVolumeImage | undefined;
   const decodeReleases: (() => void)[] = [];
 
   beforeEach(() => setActivePinia(createPinia()));
@@ -22,8 +55,8 @@ describe('OCT view availability', () => {
     emptyImage = undefined;
   });
 
-  it('keeps the view disabled while a cached DICOM image has no metadata chunks', () => {
-    emptyImage = new DicomChunkImage();
+  it('keeps the view disabled while a cached DICOM image has no volume yet', async () => {
+    emptyImage = (await createOCTFixture()).image;
     useImageCacheStore().imageById.pending = markRaw(emptyImage);
     expect(getEnFaceUnavailableReason('pending')).toMatch(/volume/);
   });
@@ -33,14 +66,13 @@ describe('OCT view availability', () => {
     expect(getEnFaceUnavailableReason('deleted')).toMatch(/volume/);
   });
 
-  it('reacts to metadata allocation and complete pixel loading after initially empty raw chunks', async () => {
-    const fixture = createOCTFixture({ deferDecode: true });
+  it('reacts to allocation and complete pixel loading after starting empty', async () => {
+    const fixture = await createOCTFixture({ deferDecode: true });
     decodeReleases.push(fixture.releaseDecode);
     useImageCacheStore().addProgressiveImage(fixture.image, { id: 'pending' });
     const reason = computed(() => getEnFaceUnavailableReason('pending'));
     expect(reason.value).not.toBeNull();
-    await fixture.chunk.loadMeta();
-    await fixture.image.addChunks([fixture.chunk]);
+    fixture.image.setVolume(volumeOf([fixture.instance]));
     await nextTick();
     expect(reason.value).toMatch(/complete volume/);
     fixture.image.startLoad();
@@ -91,20 +123,16 @@ describe('OCT view availability', () => {
   it.each(['CT', 'MR', 'PT'] as const)(
     'allows a complete grayscale DICOM volume with modality %s',
     async (modality) => {
-      const fixture = createOCTFixture();
-      const id = useImageCacheStore().addProgressiveImage(fixture.image);
-      await fixture.chunk.loadMeta();
+      const fixture = await createOCTFixture();
       const sop = {
         CT: '1.2.840.10008.5.1.4.1.1.2',
         MR: '1.2.840.10008.5.1.4.1.1.4',
         PT: '1.2.840.10008.5.1.4.1.1.128',
       }[modality];
-      fixture.chunk.metadata!.forEach((pair) => {
-        if (pair[0] === Tags.Modality) pair[1] = modality;
-        if (pair[0] === Tags.SOPClassUID) pair[1] = sop;
-      });
-      await fixture.image.addChunks([fixture.chunk]);
-      fixture.image.startLoad();
+      setDicomTag(fixture.instance.dataset, Tags.Modality, modality);
+      setDicomTag(fixture.instance.dataset, Tags.SOPClassUID, sop);
+      fixture.image.setVolume(volumeOf([fixture.instance]));
+      const id = useImageCacheStore().addProgressiveImage(fixture.image);
       await untilLoaded(id);
       expect(getEnFaceUnavailableReason(id)).toBeNull();
     }
@@ -113,24 +141,145 @@ describe('OCT view availability', () => {
   it.each(['radial', 'nonvolumetric'])(
     'does not bypass declared OCT geometry guards: %s',
     async (kind) => {
-      const fixture = createOCTFixture({
+      const fixture = await createOCTFixture({
         scanPattern: kind === 'radial' ? '128281' : undefined,
       });
+      if (kind === 'nonvolumetric')
+        setDicomTag(
+          fixture.instance.dataset,
+          Tags.OphthalmicVolumetricPropertiesFlag,
+          'NO'
+        );
+      fixture.image.setVolume(volumeOf([fixture.instance]));
       useImageCacheStore().addProgressiveImage(fixture.image, {
         id: 'guarded',
       });
-      await fixture.chunk.loadMeta();
-      if (kind === 'nonvolumetric')
-        fixture.chunk.metadata!.push([
-          Tags.OphthalmicVolumetricPropertiesFlag,
-          'NO',
-        ]);
-      await fixture.image.addChunks([fixture.chunk]);
-      fixture.image.startLoad();
       await untilLoaded('guarded');
       expect(getEnFaceUnavailableReason('guarded')).toMatch(
         kind === 'radial' ? /reconstruction/ : /unsuitable/
       );
     }
   );
+
+  it.each<{ name: string } & Parameters<typeof createOCTFixture>[0]>([
+    {
+      name: 'frames stored against the image normal',
+      framePlanes: (z: number) => ({
+        position: along(Number(((31 - z) * SLOW).toFixed(4))),
+        orientation: '1\\0\\0\\0\\1\\0',
+      }),
+    },
+    {
+      name: 'nonunit direction cosines',
+      set: { [SHARED_ORIENTATION]: '2\\0\\0\\0\\.5\\0' },
+    },
+    {
+      name: 'cosines a thousandth off square',
+      set: { [SHARED_ORIENTATION]: '1\\0\\0\\0.001\\1\\0' },
+    },
+    {
+      name: 'positions within the planner spacing tolerance',
+      set: { [LAST_POSITION]: along(31 * SLOW + 0.001) },
+    },
+    {
+      name: 'unpositioned B-scans that declare their spacing',
+      ...unpositioned(),
+    },
+    {
+      name: 'unpositioned B-scans without an orientation',
+      ...unpositioned({ omit: ['00200037', '52009229.00209116'] }),
+    },
+    {
+      name: 'a Pixel Spacing axis missing',
+      set: {
+        '00280030': '0.0104\\0',
+        '52009229.00289110.00280030': '0.0104\\0',
+      },
+    },
+  ])('projects an OCT with $name', async ({ name, ...options }) => {
+    const fixture = await createOCTFixture(options);
+    fixture.image.setVolume(volumeOf([fixture.instance]));
+    const id = useImageCacheStore().addProgressiveImage(fixture.image, {
+      id: name,
+    });
+    await untilLoaded(id);
+    expect(getEnFaceUnavailableReason(id)).toBeNull();
+  });
+
+  it('places frames stored against the image normal on a flipped slice axis', async () => {
+    const fixture = await createOCTFixture({
+      framePlanes: (z) => ({
+        position: along(Number(((31 - z) * SLOW).toFixed(4))),
+        orientation: '1\\0\\0\\0\\1\\0',
+      }),
+    });
+    const volume = volumeOf([fixture.instance]);
+    expect(volume.direction[8]).toBe(-1);
+    expect(volume.origin[2]).toBeCloseTo(31 * SLOW, 4);
+    expect(volume.spacing[2]).toBeCloseTo(SLOW, 4);
+  });
+
+  it.each([
+    [
+      'squared skewed cosines',
+      { set: { [SHARED_ORIENTATION]: '1\\0\\0\\0.5\\1\\0' } },
+      /skewed/,
+    ],
+    [
+      'uneven B-scan positions',
+      { set: { [LAST_POSITION]: along(31 * SLOW + 0.05) } },
+      /evenly spaced/,
+    ],
+    [
+      'a B-scan shifted within its plane',
+      { set: { '52009230[1].00209113.00200032': `1\\0\\${SLOW}` } },
+      /evenly spaced/,
+    ],
+    [
+      'unpositioned B-scans with only a slice thickness',
+      unpositioned({ omit: ['52009229.00289110.00180088', '00180088'] }),
+      /slice spacing/,
+    ],
+  ])('rejects an OCT with %s', async (name, options, reason) => {
+    const fixture = await createOCTFixture(options);
+    fixture.image.setVolume(volumeOf([fixture.instance]));
+    useImageCacheStore().addProgressiveImage(fixture.image, { id: name });
+    await untilLoaded(name);
+    expect(getEnFaceUnavailableReason(name)).toMatch(reason);
+  });
+
+  it.each([
+    ['repeated B-scans', [{ position: '0\\0\\0' }, { position: '0\\0\\0' }]],
+    ['a B-scan without a position', [{ position: '0\\0\\0' }, {}]],
+    [
+      'nonparallel B-scans',
+      [
+        { position: '0\\0\\0' },
+        { position: '0\\0\\0.2', orientation: '0\\1\\0\\1\\0\\0' },
+      ],
+    ],
+    [
+      'B-scans with different pixel spacing',
+      [
+        { position: '0\\0\\0' },
+        { position: '0\\0\\0.2', spacing: '0.02\\0.02' },
+      ],
+    ],
+  ])('rejects enhanced frames with %s', async (name, frames) => {
+    const image = (await createOCTFixture()).image;
+    const instance = await readFixtureInstance(enhancedFile(frames));
+    image.setVolume(volumeOf([instance]));
+    useImageCacheStore().addProgressiveImage(image, { id: name });
+    expect(getEnFaceUnavailableReason(name)).toMatch(/evenly spaced/);
+  });
+
+  it('rejects unpositioned B-scans whose declared spacings differ', async () => {
+    const image = (await createOCTFixture()).image;
+    const instance = await readFixtureInstance(
+      enhancedFile([{ slowSpacing: '0.2' }, { slowSpacing: '0.3' }], [OPT])
+    );
+    image.setVolume(volumeOf([instance]));
+    useImageCacheStore().addProgressiveImage(image, { id: 'slow' });
+    expect(getEnFaceUnavailableReason('slow')).toMatch(/slice spacing/);
+  });
 });

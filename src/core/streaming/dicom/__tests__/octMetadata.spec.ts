@@ -1,20 +1,18 @@
-import dicomParser, { type DataSet } from 'dicom-parser';
 import { deflateRawSync } from 'node:zlib';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Tags } from '@/src/core/dicomTags';
-import { augmentOCTMetadata } from '@/src/core/streaming/dicom/octMetadata';
-import { allocateImageFromChunks } from '@/src/utils/allocateImageFromChunks';
-import type { Chunk } from '@/src/core/streaming/chunk';
-
-import { deflatedExplicitVR } from '@/tests/fixtures/oct/volumes';
+import { describe, expect, it, vi } from 'vitest';
+import { fromBlob, fromUrl } from '@/src/dicom/core/source/byteSource';
+import { readInstance } from '@/src/dicom/core/instance/readInstance';
+import { Tags } from '@/src/dicom/core/metadata/dicomTags';
 import {
-  isOCTMetadata,
-  OCT_GEOMETRY_ERROR,
-  OCT_SCAN_PATTERN,
+  isOCTDataset,
+  octAcquisitionReason,
   OPHTHALMIC_TOMOGRAPHY_SOP,
   OPHTHALMIC_BSCAN_ANALYSIS_SOP,
   OPHTHALMIC_EN_FACE_SOP,
-} from '@/src/core/streaming/dicom/octMetadataTags';
+} from '@/src/core/streaming/dicom/octMetadata';
+import { trackedSource } from '@/tests/byteSourceFixtures';
+import { datasetFromTags } from '@/tests/dicomDataset';
+import { volumeOf } from '@/tests/unit/octFixture';
 
 import reference from '@/tests/fixtures/oct/reference.json';
 import {
@@ -22,70 +20,47 @@ import {
   element,
   enhancedFile,
   sequence,
-  overwriteDicomString,
 } from '@/tests/fixtures/oct/dicom';
 
-const baseMetadata = (): Array<[string, string]> => [
-  [Tags.SOPClassUID, OPHTHALMIC_TOMOGRAPHY_SOP],
-  [Tags.Modality, 'OPT'],
-];
+const fixtureBytes = (...options: Parameters<typeof createSyntheticOCT>) =>
+  new Uint8Array(createSyntheticOCT(...options));
 
-afterEach(() => vi.restoreAllMocks());
+const never = new AbortController().signal;
 
-const firstItem = (data: DataSet, tag: string) =>
-  data.elements[tag].items![0].dataSet!;
-
-function fixtureBytes() {
-  return new Uint8Array(createSyntheticOCT());
+/** What en face reads from one file: its OCT gate and the loader's grid. */
+async function readEnFace(file: Blob) {
+  const instance = await readInstance(fromBlob(file), never);
+  const { spacing, direction, origin, reconstruction } = volumeOf([instance]);
+  return {
+    reason: octAcquisitionReason(instance.dataset),
+    spacing,
+    direction,
+    origin,
+    reconstruction,
+  };
 }
 
-function readDataset(bytes: Uint8Array) {
-  return dicomParser.parseDicom(bytes, { untilTag: 'x7fe00010' });
-}
+const readBytes = (bytes = fixtureBytes()) =>
+  readEnFace(new Blob([bytes as BlobPart]));
 
-function hide(data: DataSet, tag: string) {
-  const attribute = data.elements[tag];
-  // Explicit-VR DS headers are 8 bytes. Rename to an unused private group.
-  const start = attribute.dataOffset - 8;
-  data.byteArray[start] = 0x77;
-  data.byteArray[start + 1] = 0x77;
-}
-
-const spatialMetadataError = (metadata: Iterable<[string, string]>) =>
-  new Map(metadata).get(OCT_GEOMETRY_ERROR);
-
-async function augmented(bytes = fixtureBytes()) {
-  return new Map(
-    await augmentOCTMetadata(new Blob([bytes as BlobPart]), baseMetadata())
-  );
-}
-
-function recordBlobReads() {
-  const reads: number[] = [];
-  const arrayBuffer = Blob.prototype.arrayBuffer;
-  vi.spyOn(Blob.prototype, 'arrayBuffer').mockImplementation(function (
-    this: Blob
-  ) {
-    reads.push(this.size);
-    return arrayBuffer.call(this);
-  });
-  return reads;
-}
+const reasonOf = async (file: Blob) => (await readEnFace(file)).reason;
 
 describe('OCT DICOM activation', () => {
+  const isOCT = (tags: [string, string][]) =>
+    isOCTDataset(datasetFromTags(tags));
+
   it('recognizes ophthalmic tomography and OCT B-scan analysis SOP classes', () => {
-    expect(isOCTMetadata([[Tags.SOPClassUID, OPHTHALMIC_TOMOGRAPHY_SOP]])).toBe(
+    expect(isOCT([[Tags.SOPClassUID, OPHTHALMIC_TOMOGRAPHY_SOP]])).toBe(true);
+    expect(isOCT([[Tags.SOPClassUID, OPHTHALMIC_BSCAN_ANALYSIS_SOP]])).toBe(
       true
     );
-    expect(
-      isOCTMetadata([[Tags.SOPClassUID, OPHTHALMIC_BSCAN_ANALYSIS_SOP]])
-    ).toBe(true);
-    expect(isOCTMetadata([[Tags.Modality, 'OPT ']])).toBe(true);
+    expect(isOCT([[Tags.Modality, 'OPT ']])).toBe(true);
+    expect(isOCT([[Tags.Modality, 'OPT\0']])).toBe(true);
   });
 
   it('does not activate a volume projection for an existing enface image', () => {
     expect(
-      isOCTMetadata([
+      isOCT([
         [Tags.SOPClassUID, OPHTHALMIC_EN_FACE_SOP],
         [Tags.Modality, 'OPT'],
       ])
@@ -95,157 +70,42 @@ describe('OCT DICOM activation', () => {
   it.each(['OCT', 'OT', 'CT', 'MR', 'OP'])(
     'does not treat modality %s alone as an OCT volume',
     (modality) => {
-      expect(isOCTMetadata([[Tags.Modality, modality]])).toBe(false);
+      expect(isOCT([[Tags.Modality, modality]])).toBe(false);
     }
   );
 
-  it('preserves metadata and skips parsing non-OCT files', async () => {
-    const tags: Array<[string, string]> = [[Tags.Modality, 'CT']];
-    expect(await augmentOCTMetadata(new Blob(['not a DICOM']), tags)).toBe(
-      tags
-    );
+  it('applies no OCT gate to non-OCT metadata', async () => {
+    const bytes = fixtureBytes({
+      scanPattern: '128282',
+      set: { '00080016': '1.2.840.10008.5.1.4.1.1.2', '00080060': 'CT' },
+    });
+    expect((await readBytes(bytes)).reason).toBeUndefined();
   });
 });
 
-describe('OCT enhanced spatial metadata', () => {
-  it('reads the header without copying the volume pixels', async () => {
-    const source = fixtureBytes();
-    const expected = await augmented(source);
-    const reads = recordBlobReads();
-
-    expect(await augmented(source)).toEqual(expected);
-    expect(reads.reduce((total, bytes) => total + bytes, 0)).toBeLessThan(
-      source.length / 10
+describe('OCT acquisition gates', () => {
+  it('reads the generated OCT fixture as a regular raster', async () => {
+    const reading = await readBytes();
+    expect(reading.reason).toBeUndefined();
+    expect(reading.reconstruction.kind).toBe('regular');
+    reading.spacing.forEach((value, axis) =>
+      expect(value).toBeCloseTo(reference.spacing[axis], 10)
     );
+    expect(reading.direction).toEqual([1, 0, 0, 0, 1, 0, 0, 0, 1]);
+    expect(reading.origin).toEqual([0, 0, 0]);
   });
 
-  it('reads large OCT headers without copying the pixel payload', async () => {
-    const frames = [{ position: '0\\0\\0' }, { position: '0\\0\\0.2' }];
-    const expected = new Map(
-      await augmentOCTMetadata(enhancedFile(frames), baseMetadata())
-    );
-    const file = new Blob([
-      enhancedFile(frames, [
-        element('00111010', 'OB', new Uint8Array(2 * 1024 * 1024)),
-      ]),
-      element('7fe00010', 'OW', new Uint8Array(16 * 1024 * 1024)),
-    ]);
-    const reads = recordBlobReads();
-
-    expect(new Map(await augmentOCTMetadata(file, baseMetadata()))).toEqual(
-      expected
-    );
-    expect(reads.reduce((total, bytes) => total + bytes, 0)).toBeLessThan(
-      file.size / 2
-    );
-  });
-
-  it.each([64 * 1024, 2 * 1024 * 1024])(
-    'retains geometry after metadata ending at byte %s',
-    async (end) => {
-      const frames = [{ position: '0\\0\\0' }, { position: '0\\0\\0.2' }];
-      const empty = new Uint8Array(
-        await enhancedFile(frames, [
-          element('00111010', 'OB', new Uint8Array()),
-        ]).arrayBuffer()
-      );
-      const start = readDataset(empty).elements.x00111010.dataOffset;
-      const header = enhancedFile(frames, [
-        element('00111010', 'OB', new Uint8Array(end - start)),
-      ]);
-      const file = new Blob([
-        header,
-        element('7fe00010', 'OW', new Uint8Array(2)),
-      ]);
-      expect(new Map(await augmentOCTMetadata(file, baseMetadata()))).toEqual(
-        new Map(await augmentOCTMetadata(enhancedFile(frames), baseMetadata()))
-      );
-    }
-  );
-
-  it('uses the complete deflated stream when it exceeds the header probe', async () => {
-    const source = fixtureBytes();
-    const bytes = deflatedExplicitVR(source, (dataset) =>
-      deflateRawSync(dataset, { level: 0 })
-    );
-    expect(bytes.length).toBeGreaterThan(64 * 1024);
-    expect(await augmented(bytes)).toEqual(await augmented(source));
-  });
-
-  it('reads deflated Explicit VR geometry with the required trailing NULL padding', async () => {
-    const source = new Uint8Array(
-      await enhancedFile([
-        { position: '0\\0\\0' },
-        { position: '0\\0\\0.2' },
-      ]).arrayBuffer()
-    );
-    let streamLength = 0;
-    const bytes = deflatedExplicitVR(source, (dataset) => {
-      expect(dataset.length).toBeLessThan(65536);
-      // A final stored DEFLATE block adds five bytes to the even DICOM dataset.
-      const header = Buffer.alloc(5);
-      header[0] = 1;
-      header.writeUInt16LE(dataset.length, 1);
-      header.writeUInt16LE(~dataset.length & 0xffff, 3);
-      const stream = Buffer.concat([header, dataset]);
-      streamLength = stream.length;
-      return stream;
-    });
-    expect(streamLength % 2).toBe(1);
-    expect(bytes.length % 2).toBe(0);
-    expect(bytes.at(-1)).toBe(0);
-    expect(await augmented(bytes)).toEqual(await augmented(source));
-  });
-
-  it('records unreadable spatial metadata when the deflated dataset is truncated', async () => {
-    const bytes = deflatedExplicitVR(fixtureBytes());
-    expect(
-      spatialMetadataError(await augmented(bytes.subarray(0, -10)))
-    ).toMatch(/could not be read/);
+  it('rejects declared scan patterns such as radial scans', async () => {
+    const bytes = fixtureBytes({ scanPattern: '128282' });
+    expect((await readBytes(bytes)).reason).toMatch(/scan pattern/);
   });
 
   it.each([
-    { preamble: 0x20, groupLength: true },
-    { preamble: 0xff, groupLength: true },
-    { preamble: 0, groupLength: false },
-  ])('reads deflated geometry with %j', async ({ preamble, groupLength }) => {
-    const source = fixtureBytes();
-    let bytes = deflatedExplicitVR(source);
-    bytes.fill(preamble, 0, 128);
-    if (!groupLength)
-      bytes = Buffer.concat([bytes.subarray(0, 132), bytes.subarray(144)]);
-    expect(await augmented(bytes)).toEqual(await augmented(source));
-  });
-
-  it('reads the generated OCT fixture and promotes nested geometry', async () => {
-    const tags = await augmented();
-    const pixelSpacing = tags.get(Tags.PixelSpacing)!.split('\\').map(Number);
-    expect(pixelSpacing).toEqual([reference.spacing[1], reference.spacing[0]]);
-    expect(Number(tags.get(Tags.SpacingBetweenSlices))).toBeCloseTo(
-      reference.spacing[2],
-      10
-    );
-    expect(tags.get(Tags.ImageOrientationPatient)).toBe(
-      '1.0\\0.0\\0.0\\0.0\\1.0\\0.0'
-    );
-    expect(tags.get(Tags.ImagePositionPatient)).toBe('0\\0\\0');
-    expect(tags.get(Tags.OphthalmicVolumetricPropertiesFlag)).toBe('YES');
-    expect(tags.get(OCT_SCAN_PATTERN)).toBe('128280');
-    expect(spatialMetadataError(tags)).toBeUndefined();
-  });
-
-  it('preserves declared scan patterns such as radial scans', async () => {
-    const bytes = fixtureBytes();
-    const data = readDataset(bytes);
-    overwriteDicomString(firstItem(data, 'x00221618'), 'x00080100', '128282');
-    const tags = await augmented(bytes);
-    expect(isOCTMetadata(tags)).toBe(true);
-    expect(tags.get(OCT_SCAN_PATTERN)).toBe('128282');
-  });
-
-  it.each(['128280', '128282'])(
+    ['128280', undefined],
+    ['128282', /scan pattern/],
+  ])(
     'reads B-scan analysis scan pattern %s from its acquisition parameters',
-    async (pattern) => {
+    async (pattern, reason) => {
       const file = enhancedFile(
         [{}, {}],
         [
@@ -253,14 +113,12 @@ describe('OCT enhanced spatial metadata', () => {
           sequence('00221640', [
             sequence('00221618', [element('00080100', 'SH', pattern)]),
           ]),
-        ]
+        ],
+        { set: { '00080016': OPHTHALMIC_BSCAN_ANALYSIS_SOP } }
       );
-      const tags = new Map(
-        await augmentOCTMetadata(file, [
-          [Tags.SOPClassUID, OPHTHALMIC_BSCAN_ANALYSIS_SOP],
-        ])
-      );
-      expect(tags.get(OCT_SCAN_PATTERN)).toBe(pattern);
+      const found = await reasonOf(file);
+      if (reason) expect(found).toMatch(reason);
+      else expect(found).toBeUndefined();
     }
   );
 
@@ -273,6 +131,7 @@ describe('OCT enhanced spatial metadata', () => {
       Buffer.alloc(128),
       Buffer.from('DICM'),
       element('00020010', 'UI', '1.2.840.10008.1.2'),
+      attribute('00080016', OPHTHALMIC_BSCAN_ANALYSIS_SOP),
       attribute('00280008', '2'),
       attribute('00180088', '0.2'),
       implicit(
@@ -281,339 +140,150 @@ describe('OCT enhanced spatial metadata', () => {
         ])
       ),
     ]);
-    const tags = new Map(
-      await augmentOCTMetadata(file, [
-        [Tags.SOPClassUID, OPHTHALMIC_BSCAN_ANALYSIS_SOP],
-      ])
-    );
-    expect(tags.get(OCT_SCAN_PATTERN)).toBe('128282');
+    expect(await reasonOf(file)).toMatch(/scan pattern/);
   });
 
-  it('marks multiple acquisition patterns as requiring reconstruction', async () => {
+  it('rejects multiple acquisition patterns', async () => {
     const raster = sequence('00221618', [element('00080100', 'SH', '128280')]);
     const file = enhancedFile(
       [{}, {}],
       [element('00180088', 'DS', '0.2'), sequence('00221640', [raster, raster])]
     );
-    expect(
-      new Map(await augmentOCTMetadata(file, baseMetadata())).get(
-        OCT_SCAN_PATTERN
-      )
-    ).toBe('multiple');
+    expect(await reasonOf(file)).toMatch(/scan pattern/);
   });
 
-  it('preserves declarations marking a volume unsuitable for volumetric processing', async () => {
-    const bytes = fixtureBytes();
-    overwriteDicomString(readDataset(bytes), 'x00221622', 'NO');
-    expect(
-      (await augmented(bytes)).get(Tags.OphthalmicVolumetricPropertiesFlag)
-    ).toBe('NO');
-  });
-
-  it('preserves missing pixel spacing for the loader fallback', async () => {
-    const bytes = fixtureBytes();
-    const data = readDataset(bytes);
-    const shared = firstItem(data, 'x52009229');
-    const measures = firstItem(shared, 'x00289110');
-    hide(data, 'x00280030');
-    hide(measures, 'x00280030');
-    const tags = await augmented(bytes);
-    expect(isOCTMetadata(tags)).toBe(true);
-    expect(spatialMetadataError(tags)).toBeUndefined();
-    expect(tags.has(Tags.PixelSpacing)).toBe(false);
+  it('rejects a volume marked unsuitable for volumetric processing', async () => {
+    const bytes = fixtureBytes({ set: { '00221622': 'NO' } });
+    expect((await readBytes(bytes)).reason).toMatch(/unsuitable/);
   });
 
   it('rejects a per-frame geometry count that disagrees with NumberOfFrames', async () => {
-    const bytes = fixtureBytes();
-    overwriteDicomString(readDataset(bytes), 'x00280008', '31');
-    expect(spatialMetadataError(await augmented(bytes))).toMatch(
-      /frame.*count|number.*frames/i
-    );
+    const bytes = fixtureBytes({ set: { '00280008': '31' } });
+    expect((await readBytes(bytes)).reason).toMatch(/Number of Frames/);
   });
 
-  it.each([
-    [2, 0, 0, 0, 0.5, 0],
-    [1, 0, 0, 0.5, 1, 0],
-    [1.001, 0, 0, 0, 1, 0],
-    [1, 0, 0, 0.001, 1, 0],
-  ])(
-    'rejects direction cosines that would distort physical thickness %#',
-    async (...orientation) => {
-      const bytes = fixtureBytes();
-      const data = readDataset(bytes);
-      const shared = firstItem(data, 'x52009229');
-      overwriteDicomString(
-        firstItem(shared, 'x00209116'),
-        'x00200037',
-        orientation.join('\\')
-      );
-      expect(spatialMetadataError(await augmented(bytes))).toMatch(
-        /orientation|orthonormal|direction/i
-      );
-    }
-  );
-
-  it.each(['position', 'orientation', 'nonunit orientation'])(
-    'preserves top-level geometry when enhanced %s is invalid',
-    async (kind) => {
-      const bytes = fixtureBytes();
-      const data = readDataset(bytes);
-      if (kind === 'position') {
-        overwriteDicomString(
-          firstItem(firstItem(data, 'x52009230'), 'x00209113'),
-          'x00200032',
-          '0\\0'
-        );
-      } else {
-        overwriteDicomString(
-          firstItem(firstItem(data, 'x52009229'), 'x00209116'),
-          'x00200037',
-          kind === 'orientation' ? '1\\0\\0\\0\\1' : '2\\0\\0\\0\\.5\\0'
-        );
-      }
-      const metadata: Array<[string, string]> = [
-        ...baseMetadata(),
-        [Tags.Rows, '2'],
-        [Tags.Columns, '2'],
-        [Tags.NumberOfFrames, '2'],
-        [Tags.BitsStored, '16'],
-        [Tags.PixelRepresentation, '0'],
-        [Tags.ImagePositionPatient, '9\\8\\7'],
-        [Tags.ImageOrientationPatient, '1\\0\\0\\0\\1\\0'],
-      ];
-      const tags = new Map(
-        await augmentOCTMetadata(new Blob([bytes]), metadata)
-      );
-      expect(spatialMetadataError(tags)).toBeTruthy();
-      const image = allocateImageFromChunks([{ metadata: [...tags] } as Chunk]);
-      expect(image.getOrigin()).toEqual([9, 8, 7]);
-      expect(image.getDirection()).toEqual([1, 0, 0, 0, 1, 0, 0, 0, 1]);
-      image.delete();
-    }
-  );
-  it.each([false, true])(
-    'rejects nonuniform B-scan positions with deflate=%s',
-    async (deflated) => {
-      const bytes = fixtureBytes();
-      const data = readDataset(bytes);
-      const finalFrame = data.elements.x52009230.items!.at(-1)!.dataSet!;
-      const position = firstItem(finalFrame, 'x00209113');
-      overwriteDicomString(position, 'x00200032', '0.0\\0.0\\5.8225');
-      expect(
-        spatialMetadataError(
-          await augmented(deflated ? deflatedExplicitVR(bytes) : bytes)
-        )
-      ).toMatch(/nonuniform/);
-    }
-  );
-
-  it('rejects tilted scan positions that leave the Cartesian voxel grid', async () => {
-    const bytes = fixtureBytes();
-    const data = readDataset(bytes);
-    const secondFrame = data.elements.x52009230.items![1].dataSet!;
-    overwriteDicomString(
-      firstItem(secondFrame, 'x00209113'),
-      'x00200032',
-      '1.0\\0.0\\0.1875'
-    );
-    expect(spatialMetadataError(await augmented(bytes))).toMatch(
-      /image grid|nonuniform positions/
-    );
+  it('rejects a corrupt OCT header', async () => {
+    await expect(readEnFace(new Blob(['corrupt OCT']))).rejects.toThrow();
   });
+});
 
-  it('derives inter-frame spacing from uniform positions', async () => {
-    const tags = await augmentOCTMetadata(
-      enhancedFile([
-        { position: '0\\0\\0' },
-        { position: '0\\0\\0.2' },
-        { position: '0\\0\\0.4' },
+describe('OCT headers across encodings and sources', () => {
+  const frames = [{ position: '0\\0\\0' }, { position: '0\\0\\0.2' }];
+
+  it('stops streaming after large OCT headers before the pixel payload', async () => {
+    const file = new Blob([
+      enhancedFile(frames, [
+        element('00111010', 'OB', new Uint8Array(2 * 1024 * 1024)),
       ]),
-      baseMetadata()
+      element('7fe00010', 'OW', new Uint8Array(16 * 1024 * 1024)),
+    ]);
+    const { source, stats } = trackedSource(
+      new Uint8Array(await file.arrayBuffer()),
+      64 * 1024
     );
-    expect(spatialMetadataError(tags)).toBeUndefined();
-    expect(new Map(tags).get(Tags.SpacingBetweenSlices)).toBe('0.2');
+    const instance = await readInstance(source, never);
+    const { origin, reconstruction } = volumeOf([instance]);
+    expect(origin).toEqual([0, 0, 0]);
+    expect(reconstruction).toEqual({ kind: 'regular', sliceSpacing: 0.2 });
+    expect(stats.delivered).toBeLessThan(file.size / 2);
   });
 
-  it('accepts positions rounded to four decimal places', async () => {
-    const tags = await augmentOCTMetadata(
-      enhancedFile(
-        Array.from({ length: 49 }, (_, i) => ({
-          position: `0\\0\\${(i * 0.12306585).toFixed(4)}`,
-        }))
-      ),
-      baseMetadata()
-    );
-    expect(spatialMetadataError(tags)).toBeUndefined();
-  });
-
-  it('accepts rounded orthogonal direction cosines', async () => {
-    const bytes = fixtureBytes();
-    overwriteDicomString(
-      firstItem(firstItem(readDataset(bytes), 'x52009229'), 'x00209116'),
-      'x00200037',
-      '.8660\\.5\\0\\-.5\\.8660\\0'
-    );
-    expect(spatialMetadataError(await augmented(bytes))).toBeUndefined();
-  });
-
-  it('promotes oblique geometry rounded to four decimal places', async () => {
-    const orientation = '0.0361\\-0.5727\\0.819\\0.2369\\0.801\\0.5498';
-    const normal = [-0.97088946, 0.17417332, 0.16458873];
-    const position = normal.map((n) => (n * 0.2).toFixed(4)).join('\\');
-    const tags = new Map(
-      await augmentOCTMetadata(
-        enhancedFile(
-          [{ position: '0\\0\\0' }, { position }],
-          [],
-          [sequence('00209116', [element('00200037', 'DS', orientation)])]
-        ),
-        baseMetadata()
-      )
-    );
-    expect(spatialMetadataError(tags)).toBeUndefined();
-    expect(tags.get(Tags.ImageOrientationPatient)).toBe(orientation);
-    expect(tags.get(Tags.ImagePositionPatient)).toBe('0\\0\\0');
-    expect(Number(tags.get(Tags.SpacingBetweenSlices))).toBeCloseTo(0.2, 4);
-  });
-
-  it.each(['frame', 'top level'])(
-    'uses %s orientation when the shared value is blank',
-    async (fallback) => {
-      const orientation = '1\\0\\0\\0\\1\\0';
-      const bytes = new Uint8Array(
-        await enhancedFile(
-          [
-            {
-              position: '0\\0\\0',
-              ...(fallback === 'frame' ? { orientation } : {}),
-            },
-            { position: '0\\0\\0.2' },
-          ],
-          fallback === 'top level'
-            ? [element('00200037', 'DS', orientation)]
-            : []
-        ).arrayBuffer()
+  it.each([64 * 1024, 2 * 1024 * 1024])(
+    'retains geometry after metadata ending at byte %s',
+    async (end) => {
+      const empty = new Uint8Array(
+        await enhancedFile(frames, [
+          element('00111010', 'OB', new Uint8Array()),
+        ]).arrayBuffer()
       );
-      overwriteDicomString(
-        firstItem(firstItem(readDataset(bytes), 'x52009229'), 'x00209116'),
-        'x00200037',
-        '  '
+      const emptyElement = element('00111010', 'OB', new Uint8Array());
+      const start =
+        Buffer.from(empty).indexOf(emptyElement) + emptyElement.length;
+      const header = enhancedFile(frames, [
+        element('00111010', 'OB', new Uint8Array(end - start)),
+      ]);
+      const file = new Blob([
+        header,
+        element('7fe00010', 'OW', new Uint8Array(2)),
+      ]);
+      expect(await readEnFace(file)).toEqual(
+        await readEnFace(enhancedFile(frames))
       );
-      const tags = await augmented(bytes);
-      expect(spatialMetadataError(tags)).toBeUndefined();
-      expect(tags.get(Tags.ImageOrientationPatient)).toBe(orientation);
-      expect(tags.get(Tags.ImagePositionPatient)).toBe('0\\0\\0');
-      expect(tags.get(Tags.SpacingBetweenSlices)).toBe('0.2');
     }
   );
 
-  it('does not promote geometry for frames stored against the positive normal', async () => {
-    const tags = new Map(
-      await augmentOCTMetadata(
-        enhancedFile([
-          { position: '0\\0\\0.4' },
-          { position: '0\\0\\0.2' },
-          { position: '0\\0\\0' },
-        ]),
-        baseMetadata()
-      )
-    );
-    expect(spatialMetadataError(tags)).toMatch(/image grid/);
-    expect(tags.has(Tags.ImagePositionPatient)).toBe(false);
-    expect(tags.has(Tags.ImageOrientationPatient)).toBe(false);
-    expect(tags.has(Tags.SpacingBetweenSlices)).toBe(false);
+  it('uses the complete deflated stream when it exceeds the header probe', async () => {
+    const bytes = fixtureBytes({
+      deflate: (dataset) => deflateRawSync(dataset, { level: 0 }),
+    });
+    expect(bytes.length).toBeGreaterThan(64 * 1024);
+    expect(await readBytes(bytes)).toEqual(await readBytes());
   });
 
-  it.each([undefined, '0'])(
-    'marks unpositioned multiframe OCT with slice spacing %s unavailable',
-    async (spacing) => {
-      const file = enhancedFile(
-        [{}, {}, {}],
-        spacing === undefined ? [] : [element('00180088', 'DS', spacing)]
-      );
-      const tags = new Map(await augmentOCTMetadata(file, baseMetadata()));
-      expect(spatialMetadataError(tags)).toMatch(/slice spacing.*unavailable/);
-      expect(tags.get(Tags.PixelSpacing)).toBe('0.01\\0.02');
-    }
-  );
-
-  it('requires orientation before deriving spacing from positioned frames', async () => {
+  it('reads deflated Explicit VR geometry with the required trailing NULL padding', async () => {
+    const source = new Uint8Array(await enhancedFile(frames).arrayBuffer());
+    let streamLength = 0;
+    const deflate = (dataset: Uint8Array) => {
+      expect(dataset.length).toBeLessThan(65536);
+      // A final stored DEFLATE block adds five bytes to the even DICOM dataset.
+      const header = Buffer.alloc(5);
+      header[0] = 1;
+      header.writeUInt16LE(dataset.length, 1);
+      header.writeUInt16LE(~dataset.length & 0xffff, 3);
+      const stream = Buffer.concat([header, dataset]);
+      streamLength = stream.length;
+      return stream;
+    };
     const bytes = new Uint8Array(
-      await enhancedFile([
-        { position: '0\\0\\0' },
-        { position: '0.2\\0\\0' },
-      ]).arrayBuffer()
+      await enhancedFile(frames, [], { deflate }).arrayBuffer()
     );
-    const shared = firstItem(readDataset(bytes), 'x52009229');
-    hide(firstItem(shared, 'x00209116'), 'x00200037');
-    const tags = await augmented(bytes);
-    expect(spatialMetadataError(tags)).toMatch(/orientation.*missing/);
-    expect(tags.has(Tags.SpacingBetweenSlices)).toBe(false);
+    expect(streamLength % 2).toBe(1);
+    expect(bytes.length % 2).toBe(0);
+    expect(bytes.at(-1)).toBe(0);
+    expect(await readBytes(bytes)).toEqual(await readBytes(source));
   });
 
-  it('preserves unpositioned frames without patient orientation', async () => {
-    const bytes = new Uint8Array(
-      await enhancedFile(
-        [{}, {}],
-        [element('00180088', 'DS', '0.2')]
-      ).arrayBuffer()
-    );
-    const shared = firstItem(readDataset(bytes), 'x52009229');
-    hide(firstItem(shared, 'x00209116'), 'x00200037');
-    const tags = await augmented(bytes);
-    expect(spatialMetadataError(tags)).toBeUndefined();
-    expect(tags.get(Tags.SpacingBetweenSlices)).toBe('0.2');
+  it('rejects a truncated deflated dataset', async () => {
+    const bytes = fixtureBytes({ deflate: true });
+    await expect(readBytes(bytes.subarray(0, -10))).rejects.toThrow();
   });
 
   it.each([
-    [
-      'frames with inconsistent pixel spacing',
-      [
-        { position: '0\\0\\0' },
-        { position: '0\\0\\0.2', spacing: '0.02\\0.02' },
-      ],
-      /different pixel spacing/,
-    ],
-    [
-      'unequal per-frame slice spacing without positions',
-      [{ slowSpacing: '0.2' }, { slowSpacing: '0.3' }],
-      /slice spacing/,
-    ],
-    [
-      'nonparallel frames',
-      [
-        { position: '0\\0\\0' },
-        { position: '0\\0\\0.2', orientation: '0\\1\\0\\1\\0\\0' },
-      ],
-      /not parallel/,
-    ],
-    [
-      'a frame missing its position',
-      [{ position: '0\\0\\0' }, {}],
-      /incomplete/,
-    ],
-    [
-      'a frame missing its position after a positioned pair',
-      [{ position: '0\\0\\0' }, { position: '0\\0\\0.2' }, {}],
-      /incomplete/,
-    ],
-    [
-      'repeated B-scans rather than stacking duplicate locations',
-      [{ position: '0\\0\\0' }, { position: '0\\0\\0' }],
-      /Repeated/,
-    ],
-  ])('rejects %s', async (_label, frames, error) => {
-    const tags = await augmentOCTMetadata(enhancedFile(frames), baseMetadata());
-    expect(spatialMetadataError(tags)).toMatch(error);
+    { preamble: 0x20, groupLength: true },
+    { preamble: 0xff, groupLength: true },
+    { preamble: 0, groupLength: false },
+  ])('reads deflated geometry with %j', async ({ preamble, groupLength }) => {
+    let bytes = Buffer.from(fixtureBytes({ deflate: true }));
+    bytes.fill(preamble, 0, 128);
+    if (!groupLength)
+      bytes = Buffer.concat([bytes.subarray(0, 132), bytes.subarray(144)]);
+    expect(await readBytes(bytes)).toEqual(await readBytes());
   });
 
-  it('records unreadable spatial metadata when the OCT header cannot be parsed', async () => {
-    const tags = await augmentOCTMetadata(
-      new Blob(['corrupt OCT']),
-      baseMetadata()
-    );
-    expect(spatialMetadataError(tags)).toBe(
-      'OCT spatial metadata could not be read.'
-    );
-  });
+  it.each([false, true])(
+    'matches file and HTTP OCT metadata, deflated=%s',
+    async (deflated) => {
+      const bytes = new Uint8Array(createSyntheticOCT({ deflate: deflated }));
+      const fetch = vi.fn(
+        async () =>
+          new Response(bytes, {
+            headers: { 'Content-Length': String(bytes.length) },
+          })
+      );
+      const instances = await Promise.all(
+        [
+          fromBlob(new File([bytes], 'oct.dcm')),
+          fromUrl('https://example.test/oct.dcm', { fetch }),
+        ].map((source) => readInstance(source, never))
+      );
+      const [file, http] = instances.map((instance) => ({
+        reason: octAcquisitionReason(instance.dataset),
+        spacing: volumeOf([instance]).spacing,
+      }));
+      expect(file).toEqual(http);
+      expect(file.reason).toBeUndefined();
+      expect(file.spacing.slice(0, 2)).toEqual([0.046875, 0.0104]);
+      expect(fetch).toHaveBeenCalledTimes(1);
+    }
+  );
 });
