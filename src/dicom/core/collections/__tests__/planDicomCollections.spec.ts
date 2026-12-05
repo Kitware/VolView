@@ -17,8 +17,13 @@ import {
 import { readInstanceDetails } from '../instanceFacts';
 import type { DicomDataset } from '../../metadata/dicomDataset';
 import {
+  CONCATENATION_UID,
   concatenation,
   concatenationPart,
+  enhanced,
+  groups,
+  sequence,
+  tags,
 } from '../../volume/__tests__/enhancedFixture';
 
 const SERIES_KEY = 'series-1';
@@ -846,6 +851,38 @@ describe('concatenations', () => {
       reason: 'uneven-slice-spacing',
     });
     expect(collection.warnings).toEqual([IRREGULAR_VOLUME_WARNING]);
+  });
+
+  it('plans unpositioned OCT parts as the same raster as one instance', () => {
+    const octShared = () =>
+      groups([
+        sequence('00289110', [
+          tags({ '00280030': '0.0039\\0.011', '00180088': '0.047' }),
+        ]),
+      ]);
+    const octInstance = (frames: number, root: Record<string, string>) =>
+      enhanced(
+        octShared(),
+        Array.from({ length: frames }, () => groups([])),
+        { '00080060': 'OPT', ...root }
+      );
+    const part = (number: number, offset: number) =>
+      octInstance(2, {
+        '00080018': `${CONCATENATION_UID}.${number}`,
+        '00209161': CONCATENATION_UID,
+        '00209162': String(number),
+        '00209228': String(offset),
+      });
+    const parts = factsOf([part(1, 0), part(2, 2)]);
+
+    const [single] = plan(factsOf([octInstance(4, {})]));
+    const collections = plan(parts);
+
+    expect(collections).toHaveLength(1);
+    expect(collections[0].members).toEqual(parts);
+    expect(single.reconstruction).toEqual({ kind: 'regular' });
+    expect(collections[0].reconstruction).toEqual(single.reconstruction);
+    expect(collections[0].warnings).toEqual([]);
   });
 
   it('keeps apart the parts of a concatenation whose frame offsets leave a gap', () => {

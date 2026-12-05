@@ -457,7 +457,7 @@ const framePositionsOf = (part: InstanceFacts) =>
 const concatenationReconstruction = (
   parts: InstanceFacts[],
   orientation: number[] | undefined
-) => {
+): Reconstruction => {
   const irregularPart = parts
     .map((part) => part.frameReconstruction)
     .find((reconstruction) => reconstruction?.kind === 'irregular');
@@ -468,6 +468,12 @@ const concatenationReconstruction = (
       pixelSpacing: part.pixelSpacing,
     }))
   );
+  // Only unpositioned OCT makes a regular part without frame positions.
+  if (
+    parts.every((part) => part.frameReconstruction?.kind === 'regular') &&
+    frames.every(({ position }) => position === undefined)
+  )
+    return { kind: 'regular' };
   return reconstructVolume(
     frames,
     storageDirection(orientation, frames[0].position, frames.at(-1)!.position)
