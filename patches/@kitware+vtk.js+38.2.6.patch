@@ -1,7 +1,8 @@
 diff --git a/node_modules/@kitware/vtk.js/Rendering/OpenGL/ImageResliceMapper.js b/node_modules/@kitware/vtk.js/Rendering/OpenGL/ImageResliceMapper.js
+index f336337..7f501ac 100644
 --- a/node_modules/@kitware/vtk.js/Rendering/OpenGL/ImageResliceMapper.js
 +++ b/node_modules/@kitware/vtk.js/Rendering/OpenGL/ImageResliceMapper.js
-@@ -574,7 +574,7 @@
+@@ -574,7 +574,7 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
  		let needRebuild = false;
  		if (!model.currentRenderPass && model.lastRenderPassShaderReplacement || model.currentRenderPass && model.currentRenderPass.getShaderReplacement() !== model.lastRenderPassShaderReplacement) needRebuild = true;
  		const numValidInputs = model.currentValidInputs?.length ?? 0;
@@ -10,7 +11,7 @@ diff --git a/node_modules/@kitware/vtk.js/Rendering/OpenGL/ImageResliceMapper.js
  			model.lastHaveSeenDepthRequest = model.haveSeenDepthRequest;
  			model.lastNumberOfComponents = model.numberOfComponents;
  			model.lastMultiTexturePerVolumeEnabled = model.multiTexturePerVolumeEnabled;
-@@ -724,33 +724,25 @@
+@@ -724,33 +724,25 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
  	}
  	function getSlabSampleLoopLines() {
  		return [
@@ -58,7 +59,7 @@ diff --git a/node_modules/@kitware/vtk.js/Rendering/OpenGL/ImageResliceMapper.js
  			"  vec3 fragTCoordNeg = (WCTCMatrix0 * vec4(worldPosNeg, 1.0)).xyz;",
  			"  if (!any(greaterThan(fragTCoordNeg, vec3(1.0))) && !any(lessThan(fragTCoordNeg, vec3(0.0))))",
  			"  {",
-@@ -758,11 +750,11 @@
+@@ -758,11 +750,11 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
  			"    tvalue = compositeValue(tvalue, newVal, trapezoid);",
  			"    numSlices += 1;",
  			"  }",
@@ -72,7 +73,7 @@ diff --git a/node_modules/@kitware/vtk.js/Rendering/OpenGL/ImageResliceMapper.js
  			"  vec3 fragTCoordPos = (WCTCMatrix0 * vec4(worldPosPos, 1.0)).xyz;",
  			"  if (!any(greaterThan(fragTCoordPos, vec3(1.0))) && !any(lessThan(fragTCoordPos, vec3(0.0))))",
  			"  {",
-@@ -770,11 +762,15 @@
+@@ -770,11 +762,15 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
  			"    tvalue = compositeValue(tvalue, newVal, trapezoid);",
  			"    numSlices += 1;",
  			"  }",
@@ -90,7 +91,7 @@ diff --git a/node_modules/@kitware/vtk.js/Rendering/OpenGL/ImageResliceMapper.js
  			"}",
  			"// Finally, if slab type is *mean*, divide the sum by the numSlices",
  			"if (slabType == 2)",
-@@ -1155,7 +1151,7 @@
+@@ -1155,7 +1151,7 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
  		let FSSource = shaders.Fragment;
  		const slabThickness = model.renderable.getSlabThickness();
  		let posVCVSDec = ["attribute vec4 vertexWC;", "varying vec4 vertexWCVSOutput;"];
@@ -100,9 +101,10 @@ diff --git a/node_modules/@kitware/vtk.js/Rendering/OpenGL/ImageResliceMapper.js
  		VSSource = ShaderProgram_default.substitute(VSSource, "//VTK::PositionVC::Dec", posVCVSDec).result;
  		let posVCVSImpl = ["gl_Position = MCPCMatrix * vertexWC;", "vertexWCVSOutput = vertexWC;"];
 diff --git a/node_modules/@kitware/vtk.js/Rendering/OpenGL/Renderer.js b/node_modules/@kitware/vtk.js/Rendering/OpenGL/Renderer.js
+index ba92841..a59d269 100644
 --- a/node_modules/@kitware/vtk.js/Rendering/OpenGL/Renderer.js
 +++ b/node_modules/@kitware/vtk.js/Rendering/OpenGL/Renderer.js
-@@ -87,7 +87,7 @@
+@@ -87,7 +87,7 @@ function vtkOpenGLRenderer(publicAPI, model) {
  	publicAPI.clear = () => {
  		let clearMask = 0;
  		const gl = model.context;
@@ -111,60 +113,11 @@ diff --git a/node_modules/@kitware/vtk.js/Rendering/OpenGL/Renderer.js b/node_mo
  			const background = model.renderable.getBackgroundByReference();
  			gl.clearColor(background[0], background[1], background[2], background[3]);
  			clearMask |= gl.COLOR_BUFFER_BIT;
-diff --git a/node_modules/@kitware/vtk.js/Rendering/OpenGL/Texture.js b/node_modules/@kitware/vtk.js/Rendering/OpenGL/Texture.js
---- a/node_modules/@kitware/vtk.js/Rendering/OpenGL/Texture.js
-+++ b/node_modules/@kitware/vtk.js/Rendering/OpenGL/Texture.js
-@@ -384,7 +384,7 @@
- 	* @param {number} outOffset
- 	* @returns
- 	*/
--	function readExtentIntoArray(data, dataDims, extent, outArray, outOffset) {
-+	function readExtentIntoArray(data, dataDims, numComps, extent, outArray, outOffset) {
- 		const [xmin, xmax, ymin, ymax, zmin, zmax] = extent;
- 		const [dx, dy] = dataDims;
- 		const sxy = dx * dy;
-@@ -393,7 +393,7 @@
- 			const zOffset = zi * sxy;
- 			for (let yi = ymin; yi <= ymax; yi++) {
- 				const zyOffset = zOffset + yi * dx;
--				for (let readOffset = zyOffset + xmin, end = zyOffset + xmax; readOffset <= end; readOffset++, writeOffset++) outArray[writeOffset] = data[readOffset];
-+				for (let readOffset = (zyOffset + xmin) * numComps, end = (zyOffset + xmax + 1) * numComps; readOffset < end; readOffset++, writeOffset++) outArray[writeOffset] = data[readOffset];
- 			}
- 		}
- 	}
-@@ -406,7 +406,7 @@
- 	* @returns
- 	*/
- 	function readExtents(data, extents, typedArrayConstructor = null) {
--		const extentPixels = new (typedArrayConstructor || data.constructor)(extents.reduce((count, extent) => count + getExtentPixelCount(extent), 0));
-+		const extentPixels = new (typedArrayConstructor || data.constructor)(extents.reduce((count, extent) => count + getExtentPixelCount(extent), 0) * model.components);
- 		const dataDims = [
- 			model.width,
- 			model.height,
-@@ -414,8 +414,8 @@
- 		];
- 		let writeOffset = 0;
- 		extents.forEach((extent) => {
--			readExtentIntoArray(data, dataDims, extent, extentPixels, writeOffset);
--			writeOffset += getExtentPixelCount(extent);
-+			readExtentIntoArray(data, dataDims, model.components, extent, extentPixels, writeOffset);
-+			writeOffset += getExtentPixelCount(extent) * model.components;
- 		});
- 		return extentPixels;
- 	}
-@@ -797,7 +797,7 @@
- 				const extent = updatedExtents[i];
- 				const extentSize = getExtentSize(extent);
- 				const extentPixelCount = getExtentPixelCount(extent);
--				const textureData = new extentPixels.constructor(extentPixels.buffer, readOffset, extentPixelCount);
-+				const textureData = new extentPixels.constructor(extentPixels.buffer, readOffset, extentPixelCount * model.components);
- 				readOffset += textureData.byteLength;
- 				model.context.texSubImage3D(model.target, 0, extent[0], extent[2], extent[4], extentSize[0], extentSize[1], extentSize[2], model.format, model.openGLDataType, textureData);
- 			}
 diff --git a/node_modules/@kitware/vtk.js/Rendering/OpenGL/VolumeMapper.js b/node_modules/@kitware/vtk.js/Rendering/OpenGL/VolumeMapper.js
+index d15591b..c9baa06 100644
 --- a/node_modules/@kitware/vtk.js/Rendering/OpenGL/VolumeMapper.js
 +++ b/node_modules/@kitware/vtk.js/Rendering/OpenGL/VolumeMapper.js
-@@ -868,7 +868,7 @@
+@@ -868,7 +868,7 @@ function vtkOpenGLVolumeMapper(publicAPI, model) {
  			const reBuildTex = !tex?.oglObject?.getHandle() || tex?.hash !== scalarsHash;
  			const updatedExtents = volumeProperty.getUpdatedExtents();
  			const hasUpdatedExtents = !!updatedExtents.length;
@@ -173,7 +126,7 @@ diff --git a/node_modules/@kitware/vtk.js/Rendering/OpenGL/VolumeMapper.js b/nod
  				const newScalarTexture = Texture_default.newInstance();
  				newScalarTexture.setOpenGLRenderWindow(model._openGLRenderWindow);
  				const dims = imageData.getDimensions();
-@@ -894,6 +894,7 @@
+@@ -894,6 +894,7 @@ function vtkOpenGLVolumeMapper(publicAPI, model) {
  					dataArray: scalars,
  					updatedExtents
  				});
