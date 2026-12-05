@@ -18,6 +18,17 @@ import {
   sharedPlaneTemporal,
   tags,
 } from '../../volume/__tests__/enhancedFixture';
+import { allocateVolume } from '../../volume/allocateVolume';
+import { instanceFor } from '@/tests/dicomDataset';
+import { plannedUpdate } from '@/tests/dicomVolumeFixtures';
+
+const volumeOf = (metadata: DicomDataset) =>
+  allocateVolume(plannedUpdate([instanceFor(metadata)]));
+
+const measures = (spacing: string) =>
+  sequence('00289110', [tags({ '00280030': spacing })]);
+const orientation = (cosines: string) =>
+  sequence('00209116', [tags({ '00200037': cosines })]);
 
 const collectionOf = (metadata: DicomDataset) =>
   planDicomCollections({
@@ -158,5 +169,83 @@ describe('multiframe geometry', () => {
       { '00080060': 'SEG' }
     );
     expect(collectionOf(metadata).warnings).toEqual([]);
+  });
+
+  it.each([
+    ['0.0104\\0', 1],
+    ['0.0104\\NaN', 1],
+    ['0.0104', 0.0104],
+    [undefined, 1],
+  ])(
+    'keeps frames with Pixel Spacing %s a regular stack, defaulting the unknown axis',
+    (spacing, columnSpacing) => {
+      const metadata = enhanced(
+        groups([
+          ...(spacing === undefined ? [] : [measures(spacing)]),
+          orientation('1\\0\\0\\0\\1\\0'),
+        ]),
+        [0, 0.2, 0.4].map((z) => positioned(`0\\0\\${z}`))
+      );
+      const collection = collectionOf(metadata);
+      expect(collection.reconstruction).toEqual({
+        kind: 'regular',
+        sliceSpacing: 0.2,
+      });
+      expect(collection.warnings).toEqual([]);
+      const row = spacing === undefined ? 1 : 0.0104;
+      expect(volumeOf(metadata).spacing).toEqual([columnSpacing, row, 0.2]);
+    }
+  );
+
+  it.each([
+    ['missing', groups([measures('0.0104\\0.02')])],
+    ['blank', groups([measures('0.0104\\0.02'), orientation('   ')])],
+  ])(
+    'plans unpositioned OCT frames whose orientation is %s as one raster on default axes',
+    (_label, shared) => {
+      const metadata = enhanced(shared, [groups([]), groups([])], {
+        '00080060': 'OPT',
+        '00180088': '0.2',
+      });
+      expect(collectionOf(metadata).reconstruction).toEqual({
+        kind: 'regular',
+      });
+      expect(collectionOf(metadata).warnings).toEqual([]);
+      const volume = volumeOf(metadata);
+      expect(volume.direction).toEqual([1, 0, 0, 0, 1, 0, 0, 0, 1]);
+      expect(volume.spacing).toEqual([0.02, 0.0104, 0.2]);
+    }
+  );
+
+  it.each(['frame', 'top level'])(
+    'reads the %s orientation under a blank shared one',
+    (fallback) => {
+      const cosines = '0\\1\\0\\0\\0\\1';
+      const frame = groups(fallback === 'frame' ? [orientation(cosines)] : []);
+      const metadata = enhanced(
+        groups([measures('0.0104\\0.02'), orientation('  ')]),
+        [frame, groups([])],
+        {
+          '00080060': 'OPT',
+          ...(fallback === 'top level' ? { '00200037': cosines } : {}),
+        }
+      );
+      expect(collectionOf(metadata).reconstruction.kind).toBe('regular');
+      expect(volumeOf(metadata).direction.slice(0, 6)).toEqual([
+        0, 1, 0, 0, 0, 1,
+      ]);
+    }
+  );
+
+  it('keeps positioned frames without an orientation unreadable', () => {
+    const metadata = enhanced(
+      groups([measures('0.0104\\0.02')]),
+      [0, 0.2].map((z) => positioned(`0\\0\\${z}`)),
+      { '00080060': 'OPT' }
+    );
+    expect(collectionOf(metadata).reconstruction).toMatchObject({
+      kind: 'irregular',
+      reason: 'unreadable-geometry',
+    });
   });
 });
