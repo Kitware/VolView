@@ -1,4 +1,4 @@
-import { computed } from 'vue';
+import { computed, shallowRef } from 'vue';
 import mitt from 'mitt';
 import type vtkImageData from '@kitware/vtk.js/Common/DataModel/ImageData';
 import type { JsonCompatible } from '@itk-wasm/image-io';
@@ -127,6 +127,7 @@ function fallbackSlice(volume: Volume) {
  */
 export default class DicomVolumeImage extends BaseProgressiveImage {
   private content?: Content;
+  private readonly instances = shallowRef<readonly Instance[]>([]);
 
   private load?: AbortController;
 
@@ -159,10 +160,7 @@ export default class DicomVolumeImage extends BaseProgressiveImage {
 
   /** The instances the current image is built from, in planned order. */
   getInstances() {
-    if (!this.content) return [];
-    return this.content.kind === 'volume'
-      ? this.content.volume.members
-      : [this.content.instance];
+    return this.instances.value;
   }
 
   /** The volume being shown, or undefined before one is set and for SEG. */
@@ -279,6 +277,8 @@ export default class DicomVolumeImage extends BaseProgressiveImage {
   private replaceContent(content: Content) {
     this.stopLoad();
     this.content = content;
+    this.instances.value =
+      content.kind === 'volume' ? content.volume.members : [content.instance];
     this.forgetSettledThumbnail();
     this.segBuildInfo = undefined;
     this.updateStatus();
