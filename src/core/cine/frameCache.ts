@@ -91,9 +91,10 @@ export class FrameCache {
 export function decodeJpegFrame(
   bytes: Uint8Array,
   expectedWidth: number,
-  expectedHeight: number
+  expectedHeight: number,
+  photometric: string
 ): Promise<DecodedFrame> {
-  return decodeJpegInWorker(bytes, expectedWidth, expectedHeight);
+  return decodeJpegInWorker(bytes, expectedWidth, expectedHeight, photometric);
 }
 
 type NativeFrameLayout = {

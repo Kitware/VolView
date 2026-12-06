@@ -28,7 +28,8 @@ function ensureWorkers(): Comlink.Remote<JpegDecoderWorker>[] {
 export function decodeJpegInWorker(
   bytes: Uint8Array,
   expectedWidth: number,
-  expectedHeight: number
+  expectedHeight: number,
+  photometric: string
 ): Promise<DecodedFrame> {
   const pool = ensureWorkers();
   // Bytes are a view into the parent DICOM buffer; slice copies them into a
@@ -39,6 +40,7 @@ export function decodeJpegInWorker(
   return proxy.decodeJpeg(
     Comlink.transfer(standalone, [standalone.buffer]),
     expectedWidth,
-    expectedHeight
+    expectedHeight,
+    photometric
   );
 }
