@@ -268,7 +268,12 @@ export default class DicomCineImage extends BaseProgressiveImage {
     const bytes = this.frames[frameIndex];
     if (!bytes) throw new Error(`Frame ${frameIndex} is missing`);
     if (this.encapsulated) {
-      return decodeJpegFrame(bytes, this.header.cols, this.header.rows);
+      return decodeJpegFrame(
+        bytes,
+        this.header.cols,
+        this.header.rows,
+        this.header.photometricInterpretation
+      );
     }
     return decodeNativeFrame(bytes, {
       width: this.header.cols,

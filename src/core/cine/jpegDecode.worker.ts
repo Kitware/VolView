@@ -1,12 +1,16 @@
 import * as Comlink from 'comlink';
 import type { DecodedFrame } from './frameCache';
+import { storedColorParts } from './storedRgbJpeg';
 
 async function decodeJpeg(
   bytes: Uint8Array,
   expectedWidth: number,
-  expectedHeight: number
+  expectedHeight: number,
+  photometric: string
 ): Promise<DecodedFrame> {
-  const blob = new Blob([bytes as BlobPart], { type: 'image/jpeg' });
+  const blob = new Blob(storedColorParts(bytes, photometric) as BlobPart[], {
+    type: 'image/jpeg',
+  });
   const bitmap = await createImageBitmap(blob);
   try {
     if (

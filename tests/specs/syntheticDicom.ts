@@ -8,6 +8,7 @@
 const SOP_CLASS_MR = '1.2.840.10008.5.1.4.1.1.4';
 const SOP_CLASS_ULTRASOUND_MULTIFRAME = '1.2.840.10008.5.1.4.1.1.3.1';
 const TS_EXPLICIT_VR_LE = '1.2.840.10008.1.2.1';
+const TS_JPEG_BASELINE = '1.2.840.10008.1.2.4.50';
 
 const enc = new TextEncoder();
 
@@ -122,12 +123,35 @@ const frameBytes16 = (sampleCount: number, value: number) => {
   return bytes;
 };
 
-const toPart10 = (sopClassUid: string, sopUid: string, dataset: Uint8Array) => {
+const item = (value: Uint8Array) =>
+  combine(tagBytes(0xfffe, 0xe000), writeLong(value.length), value);
+
+// One fragment per frame after an empty basic offset table.
+const encapsulatedPixelData = (frames: readonly Uint8Array[]) =>
+  combine(
+    tagBytes(0x7fe0, 0x0010),
+    enc.encode('OB'),
+    new Uint8Array(2),
+    writeLong(0xffffffff),
+    item(new Uint8Array(0)),
+    ...frames.map((frame) =>
+      item(combine(frame, new Uint8Array(frame.length % 2)))
+    ),
+    tagBytes(0xfffe, 0xe0dd),
+    writeLong(0)
+  );
+
+const toPart10 = (
+  sopClassUid: string,
+  sopUid: string,
+  dataset: Uint8Array,
+  transferSyntaxUid = TS_EXPLICIT_VR_LE
+) => {
   const fileMetaBody = combine(
     elemLong(0x0002, 0x0001, 'OB', new Uint8Array([0x00, 0x01])),
     ui(0x0002, 0x0002, sopClassUid),
     ui(0x0002, 0x0003, sopUid),
-    ui(0x0002, 0x0010, TS_EXPLICIT_VR_LE)
+    ui(0x0002, 0x0010, transferSyntaxUid)
   );
   const fileMeta = combine(
     elemShort(0x0002, 0x0000, 'UL', writeLong(fileMetaBody.length)),
@@ -270,6 +294,8 @@ export type SyntheticCineOptions = {
   studyDate?: string;
   // Another multi-frame class loads the frames as a volume instead of a cine.
   sopClassUid?: string;
+  // JPEG Baseline codestreams stored as RGB frames instead of grayscale pixels.
+  rgbJpegFrames?: readonly Uint8Array[];
 };
 
 export function buildSyntheticCineDicom(
@@ -279,7 +305,8 @@ export function buildSyntheticCineDicom(
     studyUid,
     seriesUid,
     sopUid,
-    numberOfFrames = 3,
+    rgbJpegFrames,
+    numberOfFrames = rgbJpegFrames?.length ?? 3,
     rows = 4,
     cols = 5,
     pixelSpacing = [1, 1] as const,
@@ -308,8 +335,13 @@ export function buildSyntheticCineDicom(
     sh(0x0020, 0x0010, '1'),
     is(0x0020, 0x0011, String(seriesNumber)),
     lo(0x0008, 0x103e, 'Synthetic cine'),
-    us(0x0028, 0x0002, 1),
-    cs(0x0028, 0x0004, 'MONOCHROME2'),
+    ...(rgbJpegFrames
+      ? [
+          us(0x0028, 0x0002, 3),
+          cs(0x0028, 0x0004, 'RGB'),
+          us(0x0028, 0x0006, 0),
+        ]
+      : [us(0x0028, 0x0002, 1), cs(0x0028, 0x0004, 'MONOCHROME2')]),
     is(0x0028, 0x0008, String(numberOfFrames)),
     us(0x0028, 0x0010, rows),
     us(0x0028, 0x0011, cols),
@@ -318,10 +350,17 @@ export function buildSyntheticCineDicom(
     us(0x0028, 0x0101, 8),
     us(0x0028, 0x0102, 7),
     us(0x0028, 0x0103, 0),
-    elemLong(0x7fe0, 0x0010, 'OB', pixelData)
+    rgbJpegFrames
+      ? encapsulatedPixelData(rgbJpegFrames)
+      : elemLong(0x7fe0, 0x0010, 'OB', pixelData)
   );
 
-  return toPart10(sopClassUid, sopUid, dataset);
+  return toPart10(
+    sopClassUid,
+    sopUid,
+    dataset,
+    rgbJpegFrames ? TS_JPEG_BASELINE : TS_EXPLICIT_VR_LE
+  );
 }
 
 // Pseudo-UID unique per call within a test process. All-numeric so it
