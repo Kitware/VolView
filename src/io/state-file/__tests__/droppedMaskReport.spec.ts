@@ -154,6 +154,39 @@ describe('masks dropped during restore', () => {
   });
 
   it.each([
+    ['inside a larger volume', { enclosedDatasets: { 'img-1': 'big' } }],
+    ['as several volumes', { splitDatasets: { 'img-1': ['a', 'b'] } }],
+  ])(
+    'names masks on a saved image that loaded %s only through its image line',
+    async (_, options) => {
+      await buildScene();
+      const io = inMemoryArtifactIO();
+      const { parsed, stateFiles } = await serializeToStateFiles(
+        manifestForImages(['img-1']),
+        io
+      );
+      setActivePinia(createPinia());
+      const details: string[] = [];
+      await createStateFileRestorer({
+        addWarning: (title, warning) => {
+          details.push(
+            typeof warning === 'string' ? warning : (warning?.details ?? '')
+          );
+          return title;
+        },
+        restoreSegmentation: (input) =>
+          deserializeSegmentation({ ...input, io }),
+      })(ManifestSchema.parse(parsed), stateFiles, {}, options);
+
+      expect(details).toHaveLength(1);
+      expect(details[0]).toContain(
+        'the annotations, segmentations, layers and view settings saved on it were not restored'
+      );
+      expect(details[0]).not.toContain('labelmap:');
+    }
+  );
+
+  it.each([
     ['missing', 'archive member is missing'],
     ['multicomponent', 'multi-component masks are not supported'],
     ['unreadable', 'could not read/parse labelmap'],

@@ -15,7 +15,12 @@ import {
 import { arrayEquals } from '@/src/utils';
 import type vtkLabelMap from '@/src/vtk/LabelMap';
 
-export type SkippedRestoreItem = { name: string; reason: string };
+export type SkippedRestoreItem = {
+  name: string;
+  reason: string;
+  /** The saved id of a parent image that did not load. */
+  parentImage?: string;
+};
 
 type RestoreBindingInput = {
   segmentations: PlannedSegmentation[];
@@ -56,7 +61,8 @@ export function prepareRestoreBindings(input: RestoreBindingInput) {
 
   const place = (
     wireMask: PlannedMask,
-    parentImage: vtkImageData | undefined
+    parentImage: vtkImageData | undefined,
+    savedParent: string
   ) => {
     const wireBinding = wireMask.labelmap;
     const labelmap = loaded.get(wireMask);
@@ -67,7 +73,11 @@ export function prepareRestoreBindings(input: RestoreBindingInput) {
       skipped.push({ name: label(wireMask), reason });
 
     if (!parentImage) {
-      reject('parent image data is unavailable');
+      skipped.push({
+        name: label(wireMask),
+        reason: 'parent image data is unavailable',
+        parentImage: savedParent,
+      });
       return;
     }
 
@@ -93,7 +103,9 @@ export function prepareRestoreBindings(input: RestoreBindingInput) {
     // silence: losing masks must read differently from having none.
     const parentImage =
       parentImageId === undefined ? undefined : getParentImage(parentImageId);
-    wire.masks.forEach((wireMask) => place(wireMask, parentImage));
+    wire.masks.forEach((wireMask) =>
+      place(wireMask, parentImage, wire.parentImage)
+    );
   });
 
   return { acceptedBindings, skipped };

@@ -4,12 +4,16 @@ import {
   ProgressiveImageStatus,
 } from '@/src/core/progressiveImage';
 import { useIdStore } from '@/src/store/id';
-import { useMessageStore } from '@/src/store/messages';
+import { useMessageStore, type ErrorOptions } from '@/src/store/messages';
 import { Maybe } from '@/src/types';
 import { ImageMetadata } from '@/src/types/image';
 import vtkImageData from '@kitware/vtk.js/Common/DataModel/ImageData';
 import { defineStore } from 'pinia';
 import { markRaw, nextTick, reactive, ref } from 'vue';
+
+const addError = (title: string, options: ErrorOptions) => {
+  useMessageStore().addError(title, options);
+};
 
 /**
  * An internal cache of progressively loadable images.
@@ -49,20 +53,21 @@ export const useImageCacheStore = defineStore('image-cache', () => {
     return imageById[id]?.getImageMetadata() ?? null;
   }
 
-  function registerListeners(id: string) {
+  function registerListeners(id: string, reportError: typeof addError) {
     const data = imageById[id];
     const onStatus = (status: ProgressiveImageStatus) => {
       imageStatus[id] = status;
     };
     const onLoading = (loading: boolean) => {
+      if (loading && !imageLoading[id]) delete imageErrors[id];
       imageLoading[id] = loading;
     };
+    // One notice per load: a failed series reports every slice it lost.
     const onError = (error: Error) => {
       imageErrors[id] ??= [];
       imageErrors[id].push(error);
-
-      const messageStore = useMessageStore();
-      messageStore.addError('Error loading DICOM data', { error });
+      if (imageErrors[id].length === 1)
+        reportError(`Error loading ${data.getName()}`, { error });
     };
 
     imageListenerCleanup[id] = () => {
@@ -87,12 +92,12 @@ export const useImageCacheStore = defineStore('image-cache', () => {
    * If an ID is provided and the ID already exists,
    * the image is assumed to be the same.
    * @param data
-   * @param options
+   * @param options `reportError` tells the user a load failed; the message store by default.
    * @returns
    */
   function addProgressiveImage(
     data: ProgressiveImage,
-    options: { id?: string } = {}
+    options: { id?: string; reportError?: typeof addError } = {}
   ): string {
     const id = options.id ?? idStore.nextId();
     if (id in imageById) return id;
@@ -102,7 +107,7 @@ export const useImageCacheStore = defineStore('image-cache', () => {
     imageLoading[id] = data.isLoading();
     imageIds.value.push(id);
 
-    registerListeners(id);
+    registerListeners(id, options.reportError ?? addError);
     data.startLoad();
     return id;
   }

@@ -285,6 +285,7 @@ export async function deserializeSegmentation({
       skipped.push({
         name: item.name,
         reason: 'parent image did not load',
+        parentImage: item.parentImage,
       });
       return false;
     }

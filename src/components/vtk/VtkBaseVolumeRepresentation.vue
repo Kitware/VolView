@@ -4,8 +4,6 @@ import {
   computed,
   inject,
   watchEffect,
-  watch,
-  shallowRef,
   Ref,
   onScopeDispose,
 } from 'vue';
@@ -37,10 +35,8 @@ import { onVTKEvent } from '@/src/composables/onVTKEvent';
 import { useCroppingEffect } from '@/src/composables/useCroppingEffect';
 import { useCropStore } from '@/src/store/tools/crop';
 import { useEventListener } from '@vueuse/core';
-import {
-  ChunkImage,
-  type ChunkLoadedInfo,
-} from '@/src/core/streaming/chunkImage';
+import type DicomVolumeImage from '@/src/core/streaming/dicomVolumeImage';
+import type { Extent } from '@/src/dicom/core/volume/loadVolume';
 
 interface Props {
   viewId: string;
@@ -84,25 +80,19 @@ rep.property.setSpecular(DEFAULT_SPECULAR);
   onVTKEvent(obj, 'onModified', view.requestRender);
 });
 
-// watch for updated extents
-const updatedExtents = shallowRef<Array<ChunkLoadedInfo['updatedExtent']>>([]);
+// The mapper clears the property's extents once it uploads them.
 useEventListener(
-  // safely assume ChunkImage. If not, the event will never be triggered
-  image as Ref<ChunkImage | null>,
-  'chunkLoad',
-  (info: ChunkLoadedInfo) => {
-    updatedExtents.value = [...updatedExtents.value, info.updatedExtent];
+  // Only a DICOM volume emits this; other images never trigger it.
+  image as Ref<DicomVolumeImage | null>,
+  'extentLoaded',
+  (extent: Extent) => {
+    rep.property.setUpdatedExtents([
+      ...rep.property.getUpdatedExtents(),
+      extent,
+    ]);
+    view.requestRender();
   }
 );
-
-watch(updatedExtents, (current, old) => {
-  const startOffset = old.length;
-  rep.property.setUpdatedExtents([
-    ...rep.property.getUpdatedExtents(),
-    ...current.slice(startOffset),
-  ]);
-  view.requestRender();
-});
 
 // cinematic volume rendering
 const cvrParams = computed(() => coloringConfig.value?.cvr);

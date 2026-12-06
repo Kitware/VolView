@@ -10,8 +10,9 @@ export function untilLoaded(imageID: MaybeRef<string>) {
     if (!image || image.status.value === 'complete') return true;
     return !image.loading.value && !!imageCacheStore.imageErrors[id]?.length;
   });
+  // A load stopped and restarted in one task must not look settled.
   return until(settled)
-    .toBe(true)
+    .toBe(true, { flush: 'pre' })
     .then(() => {
       const image = imageCacheStore.imageById[unref(imageID)];
       if (image?.status.value !== 'complete') {

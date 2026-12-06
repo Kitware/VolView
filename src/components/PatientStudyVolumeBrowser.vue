@@ -94,52 +94,78 @@ export default defineComponent({
 
     const thumbnailCache = reactive<Record<string, Thumbnail>>({});
 
+    const thumbnailSources = () =>
+      volumeKeys.value.map((key) => ({
+        key,
+        image: imageCacheStore.imageById[key],
+        info: dicomStore.volumeInfo[key],
+        status: imageCacheStore.imageStatus[key],
+      }));
+    type ThumbnailSource = ReturnType<typeof thumbnailSources>[number];
+
+    // A placeholder may stand for a failed read, so a new status asks again.
+    const isStale = (source: ThumbnailSource, previous?: ThumbnailSource) =>
+      previous?.image !== source.image ||
+      previous?.info !== source.info ||
+      (previous?.status !== source.status &&
+        thumbnailCache[dicomCacheKey(source.key)]?.kind === 'text');
+
     watch(
-      volumeKeys,
-      (keys) => {
-        keys.forEach(async (key) => {
-          const cacheKey = dicomCacheKey(key);
-          if (cacheKey in thumbnailCache) {
-            return;
-          }
-
-          const image = imageCacheStore.imageById[key];
-          if (!image) return;
-
-          try {
-            const thumb = await image.getThumbnail();
-            if (thumb) {
-              thumbnailCache[cacheKey] = { kind: 'image', value: thumb };
-            } else {
-              thumbnailCache[cacheKey] = {
-                kind: 'text',
-                value: dicomStore.volumeInfo[key].Modality,
-              };
-            }
-          } catch (err) {
-            if (err instanceof Error) {
-              const messageStore = useMessageStore();
-              messageStore.addError('Failed to generate thumbnails', {
-                error: err,
-                details: `${err}. More details can be found in the developer's console.`,
-              });
-            }
-            thumbnailCache[cacheKey] = {
-              kind: 'text',
-              value: dicomStore.volumeInfo[key].Modality,
-            };
-          }
+      thumbnailSources,
+      (entries, previousEntries, onCleanup) => {
+        let active = true;
+        onCleanup(() => {
+          active = false;
         });
+        const previousByKey = new Map(
+          previousEntries?.map((entry) => [entry.key, entry])
+        );
+
+        entries
+          .filter((entry) => {
+            const cacheKey = dicomCacheKey(entry.key);
+            if (isStale(entry, previousByKey.get(entry.key))) {
+              delete thumbnailCache[cacheKey];
+            }
+            return entry.image && entry.info && !(cacheKey in thumbnailCache);
+          })
+          .forEach(async ({ key, image, info }) => {
+            const cacheKey = dicomCacheKey(key);
+
+            const isCurrent = () =>
+              active &&
+              volumeKeys.value.includes(key) &&
+              imageCacheStore.imageById[key] === image &&
+              dicomStore.volumeInfo[key] === info;
+            const modality: Thumbnail = { kind: 'text', value: info.Modality };
+
+            try {
+              const thumb = await image.getThumbnail();
+              if (!isCurrent()) return;
+              thumbnailCache[cacheKey] = thumb
+                ? { kind: 'image', value: thumb }
+                : modality;
+            } catch (err) {
+              if (!isCurrent()) return;
+              if (err instanceof Error && err.name !== 'AbortError') {
+                useMessageStore().addError('Failed to generate thumbnails', {
+                  error: err,
+                  details: `${err}. More details can be found in the developer's console.`,
+                });
+              }
+              thumbnailCache[cacheKey] = modality;
+            }
+          });
 
         // deletion case
-        const lookup = new Set(keys.map((key) => dicomCacheKey(key)));
+        const lookup = new Set(entries.map(({ key }) => dicomCacheKey(key)));
         Object.keys(thumbnailCache).forEach((key) => {
           if (!lookup.has(key)) {
             delete thumbnailCache[key];
           }
         });
       },
-      { immediate: true, deep: true }
+      { immediate: true }
     );
 
     // --- selection --- //
@@ -292,7 +318,13 @@ export default defineComponent({
                           v-if="volume.convertingToSegmentation"
                         />
                         <v-spacer v-else />
-                        <v-row no-gutters justify="start" align="end">
+                        <!-- A SEG's frames are segments times slices, not a depth. -->
+                        <v-row
+                          v-if="volume.info.kind !== 'segmentation'"
+                          no-gutters
+                          justify="start"
+                          align="end"
+                        >
                           <div class="mb-1 ml-1 text-caption">
                             [{{ volume.info.NumberOfSlices }}]
                           </div>

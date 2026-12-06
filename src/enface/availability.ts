@@ -1,13 +1,18 @@
+import {
+  isOCTDataset,
+  octAcquisitionReason,
+} from '@/src/core/streaming/dicom/octMetadata';
+import {
+  dicomVolumeGeometry,
+  separateInstances,
+  skewReason,
+} from '@/src/core/streaming/dicom/seriesGeometry';
+import type { Volume } from '@/src/dicom/core/volume/allocateVolume';
 import type vtkImageData from '@kitware/vtk.js/Common/DataModel/ImageData';
 import { useImageCacheStore } from '@/src/store/image-cache';
-import DicomChunkImage from '@/src/core/streaming/dicomChunkImage';
+import DicomVolumeImage from '@/src/core/streaming/dicomVolumeImage';
 import type { Maybe } from '@/src/types';
 import type { ProgressiveImage } from '@/src/core/progressiveImage';
-import { Tags } from '@/src/core/dicomTags';
-import {
-  OCT_GEOMETRY_ERROR,
-  OCT_SCAN_PATTERN,
-} from '@/src/core/streaming/dicom/octMetadataTags';
 
 function gridReason(data: Maybe<vtkImageData>) {
   if (!data || data.getDimensions().some((n) => n < 2)) {
@@ -32,39 +37,46 @@ function loadReason(
   return gridReason(data);
 }
 
-function acquisitionMetadataReason(metadata: Iterable<[string, string]>) {
-  const tags = new Map(metadata);
-  if (tags.get(Tags.OphthalmicVolumetricPropertiesFlag)?.trim() === 'NO') {
-    return 'This OCT is marked unsuitable for volumetric processing.';
-  }
-  const pattern = tags.get(OCT_SCAN_PATTERN);
-  if (pattern && !['128279', '128280'].includes(pattern)) {
-    return 'En face projection requires a raster or cube OCT volume. This scan pattern needs spatial reconstruction.';
-  }
-  return tags.get(OCT_GEOMETRY_ERROR) ?? null;
+// Slice Thickness or 1 mm stands in for an undeclared slow axis, which distorts the projection.
+const SLICE_SPACING_REASON =
+  'OCT slice spacing is unavailable; spatial reconstruction is required.';
+
+function volumeReason(volume: Volume) {
+  const datasets = volume.members.map(({ dataset }) => dataset);
+  const acquisition = datasets.map(octAcquisitionReason).find(Boolean);
+  if (acquisition) return acquisition;
+  if (!datasets.some(isOCTDataset)) return null;
+  const skew = skewReason(volume.members);
+  if (skew) return skew;
+  // Separate B-scan files project even when unevenly placed; only occupied
+  // depth needs their lattice. One instance's frames, concatenated or not,
+  // must form its raster; a single frame is left to the grid's dimension reason.
+  if (separateInstances(volume) || volume.dimensions[2] < 2) return null;
+  const { reason, calibratedAxes } = dicomVolumeGeometry(
+    volume,
+    volume.spacing
+  );
+  return reason ?? (calibratedAxes[2] ? null : SLICE_SPACING_REASON);
 }
 
-// A chunk's tag list is fixed once loaded, so each is scanned at most once.
-const metadataReasons = new WeakMap<object, string | null>();
+// A volume's members never change, so each is judged at most once.
+const volumeReasons = new WeakMap<Volume, string | null>();
 
 function acquisitionReason(image: ProgressiveImage) {
-  if (!(image instanceof DicomChunkImage)) return null;
-  for (const { metadata } of image.getChunks()) {
-    if (!metadata) continue;
-    let reason = metadataReasons.get(metadata);
-    if (reason === undefined) {
-      reason = acquisitionMetadataReason(metadata);
-      metadataReasons.set(metadata, reason);
-    }
-    if (reason !== null) return reason;
+  const volume =
+    image instanceof DicomVolumeImage ? image.getVolume() : undefined;
+  if (!volume) return null;
+  let reason = volumeReasons.get(volume);
+  if (reason === undefined) {
+    reason = volumeReason(volume);
+    volumeReasons.set(volume, reason);
   }
-  return null;
+  return reason;
 }
 
 export function getEnFaceUnavailableReason(imageID: Maybe<string>) {
   const cache = useImageCacheStore();
   const image = cache.imageById[imageID || ''];
-  // Track allocation and progress even before raw DICOM chunks arrive.
   const loaded = Boolean(image?.isLoaded());
   const loading = Boolean(image?.isLoading());
   const data = cache.getVtkImageData(imageID);
