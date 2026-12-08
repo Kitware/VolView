@@ -216,6 +216,8 @@ export function useKeyboardShortcuts(
     (event) => {
       // the focused control handled this key itself
       if (event.defaultPrevented) return;
+      // autofill on iOS dispatches keydown events that carry no key
+      if (event.key === undefined) return;
 
       const hit = bindings.find((parsed) => matchesBinding(parsed, event));
       if (!hit) return;

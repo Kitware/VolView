@@ -258,6 +258,21 @@ describe('the dispatcher', () => {
     expect(firedActions).toContain('ruler');
   });
 
+  it('ignores a keydown event that carries no key', async () => {
+    const errors: unknown[] = [];
+    const recordError = (event: ErrorEvent) => {
+      errors.push(event.error);
+      event.preventDefault();
+    };
+    window.addEventListener('error', recordError);
+    await withShortcuts(() =>
+      document.body.dispatchEvent(new Event('keydown', { bubbles: true }))
+    );
+    window.removeEventListener('error', recordError);
+    expect(errors).toEqual([]);
+    expect(firedActions).toEqual([]);
+  });
+
   it('runs a modifier chord', async () => {
     await withShortcuts(() => press({ key: '.', ctrlKey: true }));
     expect(firedActions).toContain('deleteCurrentImage');
