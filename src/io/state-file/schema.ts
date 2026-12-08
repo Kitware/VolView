@@ -490,6 +490,7 @@ const ToolsEnumNative = z.nativeEnum(ToolsEnum);
 const Paint = z.object({
   brushSize: z.number().optional(),
   crossPlaneSync: z.boolean().optional(),
+  sphereBrush: z.boolean().optional(),
 });
 
 const LPSCroppingPlanes = z.object({

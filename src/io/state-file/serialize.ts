@@ -323,6 +323,7 @@ export async function serialize(
       paint: {
         brushSize: 8,
         crossPlaneSync: false,
+        sphereBrush: false,
       },
       crop: {},
       current: Tools.WindowLevel,

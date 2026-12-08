@@ -1,13 +1,14 @@
 import { describe, it, expect } from 'vitest';
 import vtkLabelMap from '@/src/vtk/LabelMap';
 import vtkDataArray from '@kitware/vtk.js/Common/Core/DataArray';
+import type { vec3 } from 'gl-matrix';
 import PaintTool from '../paint';
 import EllipsePaintBrush from '../paint/ellipse-brush';
 
-function createPaintMask() {
+function createPaintMask(size = 4) {
   const labelmap = vtkLabelMap.newInstance();
-  const points = new Uint8Array(4 * 4 * 4);
-  labelmap.setDimensions([4, 4, 4]);
+  const points = new Uint8Array(size ** 3);
+  labelmap.setDimensions([size, size, size]);
   labelmap.getPointData().setScalars(
     vtkDataArray.newInstance({
       numberOfComponents: 1,
@@ -131,6 +132,77 @@ describe('Paint Tool', () => {
           expect(points).toEqual(expected);
         }
       );
+    });
+    describe('sphere brush', () => {
+      const N = 24;
+      const spacing = [0.5, 0.8, 2.5];
+      const center = [12, 12, 12];
+      // Size is in voxels of the finest spacing, so 16 is 8 mm across.
+      const diameter = 16 * Math.min(...spacing);
+
+      /** The voxels a click paints when viewed down `axis`. */
+      const paintSphere = (axis: 0 | 1 | 2) => {
+        const { labelmap, points } = createPaintMask(N);
+        const tool = new PaintTool();
+        const finest = Math.min(...spacing);
+        const [u, v] = [0, 1, 2].filter((other) => other !== axis);
+        tool.setBrushSize(16);
+        tool.setBrushScale(
+          [finest / spacing[u], finest / spacing[v]],
+          finest / spacing[axis]
+        );
+        tool.setSphere(true);
+        const bounds = tool.strokeBounds(axis, center as vec3);
+        for (
+          let slice = bounds[axis * 2];
+          slice <= bounds[axis * 2 + 1];
+          slice++
+        ) {
+          const point = [...center] as vec3;
+          point[axis] = slice;
+          tool.paintLabelmap(labelmap, axis, point, {
+            sliceOffset: slice - center[axis],
+          });
+        }
+        return points;
+      };
+
+      // In plane the sphere sits where the flat brush does, so an even width
+      // puts its center between voxels. Along the view axis it is on the slice.
+      const sphereCenter = (viewAxis: number) =>
+        center.map((index, axis) =>
+          axis !== viewAxis && Math.ceil(diameter / spacing[axis]) % 2 === 0
+            ? index + 0.5
+            : index
+        );
+
+      const distance = (offset: number, from: number[]) =>
+        Math.hypot(
+          ...[
+            offset % N,
+            Math.floor(offset / N) % N,
+            Math.floor(offset / N ** 2),
+          ].map((index, axis) => (index - from[axis]) * spacing[axis])
+        );
+
+      it.each([0, 1, 2] as const)(
+        'paints exactly the voxels within the radius in millimeters from axis %s',
+        (axis) => {
+          const points = paintSphere(axis);
+          const from = sphereCenter(axis);
+          points.forEach((value, offset) => {
+            expect(!!value).toBe(distance(offset, from) <= diameter / 2);
+          });
+        }
+      );
+
+      it('is as wide as the flat brush on the stroke slice', () => {
+        const tool = new PaintTool();
+        tool.setBrushSize(4);
+        tool.setSphere(true);
+        const state = tool.factory.getWidgetState();
+        expect(state.getStencil().size).to.deep.equal([4, 4]);
+      });
     });
   });
 });
