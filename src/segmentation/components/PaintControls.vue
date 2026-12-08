@@ -123,7 +123,7 @@
                   location="top"
                 >
                   Brush diameter in voxels at the image's finest spacing. Size 1
-                  paints one voxel.
+                  paints one voxel. With 3D Sphere on, the sphere's diameter.
                 </v-tooltip>
               </span>
               <v-slider
@@ -261,6 +261,39 @@
                 class="ml-3 flex-grow-0"
               ></v-switch>
             </div>
+            <div
+              class="d-flex align-center"
+              :tabindex="brushDisabledReason ? 0 : undefined"
+            >
+              <label
+                :for="sphereSwitchId"
+                :class="[
+                  'control-label text-body-2 text-no-wrap',
+                  { 'cursor-pointer': !brushDisabledReason },
+                ]"
+              >
+                <v-icon size="small">mdi-sphere</v-icon>3D Sphere
+              </label>
+              <v-switch
+                :id="sphereSwitchId"
+                aria-label="3D Sphere"
+                :disabled="!!brushDisabledReason"
+                v-model="sphereBrush"
+                color="primary"
+                density="compact"
+                hide-details
+                class="ml-3 flex-grow-0"
+              ></v-switch>
+              <v-tooltip :eager="false" activator="parent" location="top">
+                <template v-if="brushDisabledReason">
+                  {{ brushDisabledReason }}
+                </template>
+                <template v-else>
+                  Paint and erase a sphere reaching into neighboring slices,
+                  with the brush size as its diameter.
+                </template>
+              </v-tooltip>
+            </div>
           </div>
         </v-expansion-panel-text>
       </v-expansion-panel>
@@ -322,10 +355,12 @@ const {
   isPaintingModeActive,
   thresholdRange,
   crossPlaneSync,
+  sphereBrush,
 } = storeToRefs(paintStore);
 const { allowOverlap } = storeToRefs(useSegmentationStore());
 const overlapSwitchId = useId();
 const syncSwitchId = useId();
+const sphereSwitchId = useId();
 const brushDisabledReason = computed(
   () =>
     toolStore.paintUnavailableReason ||

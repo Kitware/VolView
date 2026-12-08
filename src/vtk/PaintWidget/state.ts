@@ -1,4 +1,4 @@
-import { IBrushStencil } from '@/src/core/tools/paint/brush';
+import type { BrushStencil } from '@/src/core/tools/paint/brush';
 import type { Vector3 } from '@kitware/vtk.js/types';
 import vtkStateBuilder, {
   vtkRootWidgetState,
@@ -18,8 +18,8 @@ export interface PaintPointWidgetState extends vtkWidgetState {
 
 export interface PaintWidgetState extends vtkRootWidgetState {
   getBrush(): PaintPointWidgetState;
-  getStencil(): IBrushStencil;
-  setStencil(stencil: IBrushStencil): boolean;
+  getStencil(): BrushStencil;
+  setStencil(stencil: BrushStencil): boolean;
 }
 
 export default function generateState() {

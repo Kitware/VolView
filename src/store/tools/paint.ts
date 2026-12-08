@@ -66,6 +66,7 @@ export const usePaintToolStore = defineStore('paint', () => {
   const isActive = ref(false);
   const thresholdRange = ref<Vector2>([...DEFAULT_THRESHOLD_RANGE]);
   const crossPlaneSync = ref(false);
+  const sphereBrush = ref(false);
   const paintPosition = ref<Vector3>([0, 0, 0]);
   const activePaintViewID = ref<Maybe<string>>(null);
   // Masks strokes wrote or cleared, checked for emptiness when a stroke ends
@@ -271,6 +272,7 @@ export const usePaintToolStore = defineStore('paint', () => {
     const step = latestStrokeStep.call(this, axisIndex, parentImage);
     if (!step) return;
     const { lastIndexPoint, prevIndexPoint, strokeExtent } = step;
+    const strokeSlice = Math.round(lastIndexPoint[axisIndex]);
 
     useSegmentationEditsStore().beforeEdit();
     const erasing = activeMode.value === PaintMode.Erase;
@@ -339,6 +341,8 @@ export const usePaintToolStore = defineStore('paint', () => {
               // Where this mask's buffer sits on the parent grid the points are in.
               origin: [extent[0], extent[2], extent[4]],
               shouldPaint,
+              // A slab already fills its slices, so a sphere cuts nothing there.
+              sliceOffset: strokeSlices ? 0 : slice - strokeSlice,
             }
           );
       } finally {
@@ -367,6 +371,7 @@ export const usePaintToolStore = defineStore('paint', () => {
     const spacing = imageData.getSpacing().map(Math.abs);
     // One size unit follows the same voxel spacing in every slice plane.
     const finestSpacing = Math.min(...spacing);
+    const sliceScale = finestSpacing / spacing[axisIndex];
     spacing.splice(axisIndex, 1);
     const scale: Vector2 = [
       finestSpacing / spacing[0],
@@ -377,7 +382,8 @@ export const usePaintToolStore = defineStore('paint', () => {
       this.setBrushSize(max);
     }
     this.$paint.setBrushSize(Math.min(this.brushSize, max));
-    this.$paint.setBrushScale(scale);
+    this.$paint.setBrushScale(scale, sliceScale);
+    this.$paint.setSphere(sphereBrush.value);
   }
 
   function startStroke(
@@ -464,6 +470,10 @@ export const usePaintToolStore = defineStore('paint', () => {
     crossPlaneSync.value = enabled;
   }
 
+  function setSphereBrush(enabled: boolean) {
+    sphereBrush.value = enabled;
+  }
+
   watch(paintPosition, (worldPosition) => {
     if (!crossPlaneSync.value || !isActive.value) return;
 
@@ -515,6 +525,7 @@ export const usePaintToolStore = defineStore('paint', () => {
 
     paint.brushSize = brushSize.value;
     paint.crossPlaneSync = crossPlaneSync.value;
+    paint.sphereBrush = sphereBrush.value;
   }
 
   // The selected segment is restored with its image's segment set, before any
@@ -528,6 +539,7 @@ export const usePaintToolStore = defineStore('paint', () => {
     }
     isActive.value = manifest.tools?.current === Tools.Paint;
     setCrossPlaneSync(paint.crossPlaneSync ?? false);
+    setSphereBrush(paint.sphereBrush ?? false);
   }
 
   return {
@@ -541,6 +553,7 @@ export const usePaintToolStore = defineStore('paint', () => {
     isPaintingModeActive,
     thresholdRange,
     crossPlaneSync,
+    sphereBrush,
 
     getWidgetFactory,
 
@@ -555,6 +568,7 @@ export const usePaintToolStore = defineStore('paint', () => {
     setSliceAxis,
     setThresholdRange,
     setCrossPlaneSync,
+    setSphereBrush,
     updatePaintPosition,
     selectSegmentAt,
     startStroke,

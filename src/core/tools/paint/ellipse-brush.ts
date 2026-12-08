@@ -1,7 +1,7 @@
 import type { Vector2 } from '@kitware/vtk.js/types';
-import { IBrushStencil, IPaintBrush } from './brush';
+import type { BrushStencil } from './brush';
 
-const ceilScaledDiameter = (size: number, scale: number) => {
+export const ceilScaledDiameter = (size: number, scale: number) => {
   const diameter = size * scale;
   const lower = Math.floor(diameter);
   // Bound the rounding from the spacing division and diameter multiplication.
@@ -68,10 +68,10 @@ function rasterizeEllipse(xdiam: number, ydiam: number) {
   return buffer;
 }
 
-export default class EllipsePaintBrush implements IPaintBrush {
+export default class EllipsePaintBrush {
   private size: number = 1;
   private scale: Vector2 = [1, 1];
-  private cachedStencil!: IBrushStencil;
+  private cachedStencil!: BrushStencil;
 
   constructor() {
     this.recomputeStencil();

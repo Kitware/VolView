@@ -48,6 +48,8 @@ list to adjust brush size, switch to erasing, or set an intensity threshold.
 Painting adds a mask for the selected segment on the image being painted. The
 Eyedropper selects the segment under the brush when you click; hold `d` to use it
 while painting. "Sync Views" moves the other 2D views to the slice under the brush.
+"3D Sphere" paints and erases a sphere, with the brush size as its diameter, that
+reaches into neighboring slices.
 The "Process" panel runs Fill Holes, Fill Between and Smooth, which never take voxels
 another segment holds.
 
