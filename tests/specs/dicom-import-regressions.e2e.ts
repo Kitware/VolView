@@ -217,6 +217,104 @@ test.describe('Local DICOM import regressions', () => {
     expect(await volview.getNotificationsCount()).toBe(0);
   });
 
+  test('applies each file its own rescale slope', async ({
+    page,
+    volview,
+    utils,
+  }) => {
+    const studyUid = newUid();
+    const seriesUid = newUid();
+    // The same stored value under two slopes, so the middle slices stand out.
+    const slopes = [0.4, 0.4, 1, 1, 0.4, 0.4];
+    const files = slopes.map((rescaleSlope, i) =>
+      buildSyntheticDicom({
+        studyUid,
+        seriesUid,
+        sopUid: newUid(),
+        instanceNumber: i + 1,
+        imageOrientationPatient: AXIAL,
+        imagePositionPatient: [0, 0, i],
+        pixelValue: 2000,
+        rescaleSlope,
+        rescaleIntercept: -1024,
+      })
+    );
+
+    await dropSlices({ page, volview, utils }, files);
+    await volview.waitForVolumeCardSliceCounts([slopes.length]);
+    await expectSliceValues(
+      { page, volview },
+      slopes.length,
+      [0, 2, 3, 5],
+      (i) => slopes[i] * 2000 - 1024
+    );
+    expect(await volview.getNotificationsCount()).toBe(0);
+  });
+
+  test('keeps the negative values of a later file whose rescale reaches below the first file', async ({
+    page,
+    volview,
+    utils,
+  }) => {
+    const studyUid = newUid();
+    const seriesUid = newUid();
+    // The first file's rescaled values are all unsigned, so a volume typed
+    // from it alone would wrap the second file's negative values.
+    const intercepts = [0, -3000];
+    const files = intercepts.map((rescaleIntercept, i) =>
+      buildSyntheticDicom({
+        studyUid,
+        seriesUid,
+        sopUid: newUid(),
+        instanceNumber: i + 1,
+        imageOrientationPatient: AXIAL,
+        imagePositionPatient: [0, 0, i],
+        bitsStored: 12,
+        pixelValue: 1000,
+        rescaleSlope: 1,
+        rescaleIntercept,
+      })
+    );
+
+    await dropSlices({ page, volview, utils }, files);
+    await volview.waitForVolumeCardSliceCounts([2]);
+    await expectSliceValues(
+      { page, volview },
+      2,
+      [0, 1],
+      (i) => 1000 + intercepts[i]
+    );
+    expect(await volview.getNotificationsCount()).toBe(0);
+  });
+
+  test('loads every frame of a series whose files each hold several frames', async ({
+    page,
+    volview,
+    utils,
+  }) => {
+    const studyUid = newUid();
+    const seriesUid = newUid();
+    const frames = 3;
+    const files = [0, 1].map((file) =>
+      buildSyntheticDicom({
+        studyUid,
+        seriesUid,
+        sopUid: newUid(),
+        instanceNumber: file + 1,
+        imageOrientationPatient: AXIAL,
+        imagePositionPatient: [0, 0, file * frames],
+        framePixelValues: Array.from(
+          { length: frames },
+          (_, frame) => (file * frames + frame + 1) * 10
+        ),
+      })
+    );
+
+    await dropSlices({ page, volview, utils }, files);
+    await volview.waitForVolumeCardSliceCounts([frames, frames]);
+    expect(await volview.getNotificationsCount()).toBe(0);
+  });
+
   test('loads a skewed oblique stack with a warning that its column was squared', async ({
     page,
     volview,
