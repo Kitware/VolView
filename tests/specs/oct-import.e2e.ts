@@ -1,6 +1,5 @@
-import fs from 'node:fs';
 import path from 'node:path';
-import { test, expect, registerOctTestHooks } from '../fixtures';
+import { test, expect, useReferenceLines } from '../fixtures';
 import { stageIllustrativeMask, stageGenericOCT, CANVAS } from './octTestUtils';
 import {
   reference,
@@ -11,7 +10,7 @@ import {
 import { syntheticOCTGrid } from '../fixtures/oct/volumes';
 
 test.describe('Retinal OCT import', () => {
-  registerOctTestHooks();
+  useReferenceLines();
   test('builds stacked enface views with the layout grid after file import and attaches a segmentation through the Data panel', async ({
     page,
     volview,
@@ -70,14 +69,6 @@ test.describe('Retinal OCT import', () => {
     await octInteraction.expectSliceLine();
 
     const saved = await volview.saveSession();
-    const captureDirectory = process.env.VOLVIEW_OCT_CAPTURE_DIR;
-    if (captureDirectory) {
-      fs.mkdirSync(captureDirectory, { recursive: true });
-      fs.copyFileSync(
-        scratch.path(saved),
-        path.join(captureDirectory, 'oct-production-saved-session.volview.zip')
-      );
-    }
     await volview.open('?urls=[tmp/' + saved + ']');
     await volview.waitForViews();
     await expect(page.locator(CANVAS).first()).toBeVisible();

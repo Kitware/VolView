@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { test, expect, registerOctTestHooks } from '../fixtures';
+import { test, expect, useReferenceLines } from '../fixtures';
 import { CANVAS, MENU_PANEL } from './octTestUtils';
 import { reference, SLICE_LINE } from './octInteractionTestUtils';
 
@@ -18,7 +18,7 @@ async function lineCoordinates(page: Page) {
 }
 
 test.describe('En face reference line visibility', () => {
-  registerOctTestHooks();
+  useReferenceLines();
 
   test('keeps source reference lines visible while the projection is maximized', async ({
     page,

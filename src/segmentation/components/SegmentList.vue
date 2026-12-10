@@ -26,6 +26,7 @@ import {
 } from '@/src/composables/useKeyboardShortcuts';
 import { useSegmentShapes } from '@/src/segmentation/composables/useSegmentShapes';
 import { useSegmentationStore } from '@/src/segmentation/store';
+import { labelmapUnavailableReason } from '@/src/segmentation/availability';
 import { useLabelmapImportStore } from '@/src/segmentation/io/labelmapImport';
 import { useSegmentStore } from '@/src/segmentation/segments';
 import useLoadDataStore from '@/src/store/load-data';
@@ -98,9 +99,10 @@ const rows = computed((previous?: Row[]) => {
   });
 });
 
-// A clip is a stack of unrelated frames, so a segmentation drawn across it
-// means nothing and saves as an empty 2D file.
 const viewingCine = computed(() => isCineImage(currentImageID.value));
+const labelmapReason = computed(() =>
+  labelmapUnavailableReason(currentImageID.value)
+);
 
 // --- display --- //
 
@@ -115,16 +117,14 @@ const DISPLAY_CONTROLS = [
 // Scoped to the viewed image. Before it is set, the panel presents the
 // defaults the image uses.
 const display = computed(() => registry.displayOf(currentImageID.value));
-const displayDisabledReason = computed(() =>
-  viewingCine.value
-    ? 'A clip has no segmentation to display'
-    : imageUnavailableReason.value
+const displayDisabledReason = computed(
+  () => labelmapReason.value || imageUnavailableReason.value
 );
 const openSections = ref(['segments']);
 
 const setDisplay = (patch: SegmentationDisplayPatch) => {
   const imageId = currentImageID.value;
-  if (!imageId || viewingCine.value) return;
+  if (!imageId || labelmapReason.value) return;
   registry.updateDisplay(imageId, patch);
 };
 
@@ -136,7 +136,7 @@ const saveDialog = ref(false);
 // cannot run rather than disappearing.
 const savableReason = computed(() => {
   if (imageUnavailableReason.value) return imageUnavailableReason.value;
-  if (viewingCine.value) return 'A clip has no segmentation to save';
+  if (labelmapReason.value) return labelmapReason.value;
   if (!segmentationStore.imageMasks(currentImageID.value).length)
     return 'Nothing is painted on this image yet';
   return '';

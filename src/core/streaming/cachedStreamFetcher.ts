@@ -1,267 +1,145 @@
-import {
-  HTTP_STATUS_OK,
-  HTTP_STATUS_PARTIAL_CONTENT,
-  HTTP_STATUS_REQUESTED_RANGE_NOT_SATISFIABLE,
-  HttpNotFound,
-} from '@/src/core/streaming/httpCodes';
-import { Fetcher, FetcherInit } from '@/src/core/streaming/types';
-import {
-  ContentRange,
-  parseContentRangeHeader,
-} from '@/src/utils/parseContentRangeHeader';
-import { Maybe } from '@/src/types';
+import type { Fetcher } from '@/src/core/streaming/types';
+import { httpStatusMessage } from '@/src/dicom/core/source/byteSource';
 
 type FetchFunction = typeof fetch;
 
-export interface CachedStreamFetcherRequestInit extends RequestInit {
-  prefixChunks?: Uint8Array[];
-  contentLength?: number;
+type CachedStreamFetcherRequestInit = RequestInit & {
   fetch?: FetchFunction;
-}
+};
 
 export const StopSignal = Symbol('StopSignal');
 
-export function sliceChunks<T extends Uint8Array>(chunks: T[], start: number) {
-  const newChunks: T[] = [];
-  let size = 0;
-  for (let i = 0; i < chunks.length && size < start; i++) {
-    const chunk = chunks[i];
-    if (size + chunk.length > start) {
-      const offset = start - size;
-      const newChunk = chunk.slice(0, offset) as T;
-      newChunks.push(newChunk);
-      size += newChunk.length;
-    } else {
-      newChunks.push(chunk);
-      size += chunk.length;
-    }
-  }
-  return newChunks;
-}
+type Connection = { request: AbortController; opened: Promise<void> };
+
+const DONE: ReadableStreamReadDoneResult<Uint8Array> = {
+  done: true,
+  value: undefined,
+};
 
 /**
- * Infers the content range from a full content length and a remaining content length.
- *
- * The remaining length is expected to be the length of the remaining bytes to
- * be downloaded.
- */
-function inferContentRange(
-  remainingLength: number | null,
-  totalLength: number | null
-): ContentRange {
-  if (remainingLength == null || totalLength == null)
-    return { type: 'empty-range' };
-
-  if (remainingLength > totalLength) {
-    return { type: 'invalid-range' };
-  }
-
-  const start = totalLength - remainingLength;
-  const end = totalLength - 1;
-  return { type: 'range', start, end, length: totalLength };
-}
-
-/**
- * A cached stream fetcher that caches a URI stream.
- *
- * Supports servers that accept Range requests.
- *
- * This fetcher falls back to downloading the entire stream if the server does
- * not support the Range header with bytes.
+ * Downloads a URL once and replays what has arrived, from the start, to every
+ * stream it hands out.
  */
 export class CachedStreamFetcher implements Fetcher {
-  private abortController: Maybe<AbortController>;
-  private fetch: typeof fetch;
-  private chunks: Uint8Array<ArrayBuffer>[];
-  private contentLength: number | null = null;
-  private activeNetworkStream: ReadableStream<Uint8Array> | null = null;
-  private activeNetworkStreamReader: ReadableStreamDefaultReader<Uint8Array> | null =
-    null;
+  private fetch: FetchFunction;
+  private open = false;
+  private request?: AbortController;
+  private connection?: Connection;
+  private chunks: Uint8Array<ArrayBuffer>[] = [];
+  private reader?: ReadableStreamDefaultReader<Uint8Array>;
+  private pending?: Promise<ReadableStreamReadResult<Uint8Array>>;
 
-  public contentType: string = '';
-  public contentDisposition: string = '';
+  public contentType = '';
+  public contentDisposition = '';
 
   constructor(
-    private request: RequestInfo | URL,
+    private url: RequestInfo | URL,
     private init?: CachedStreamFetcherRequestInit
   ) {
-    this.chunks = [...(init?.prefixChunks ?? [])] as Uint8Array<ArrayBuffer>[];
-    this.contentLength = init?.contentLength ?? null;
-    this.fetch = init?.fetch ?? globalThis.fetch;
+    const fetchFn = init?.fetch ?? globalThis.fetch;
+    this.fetch = (input, options) => fetchFn(input, options);
   }
 
   get connected() {
-    return !!this.abortController;
+    return this.open;
   }
 
-  get size() {
-    return this.chunks.reduce((sum, chunk) => sum + chunk.length, 0);
-  }
-
-  get cachedChunks() {
-    return this.chunks;
-  }
-
-  get abortSignal() {
-    return this.abortController?.signal;
-  }
-
-  async connect(init?: FetcherInit) {
-    if (this.connected) return;
-
-    this.abortController = init?.abortController ?? new AbortController();
-    this.abortController.signal.addEventListener('abort', () => {
-      this.cleanupAfterAbort();
-    });
-
-    // do not actually send the request, since we've cached the entire response
-    if (this.size === this.contentLength) return;
-
-    // Use fromEntries as a workaround to handle
-    // jsdom not setting Range properly.
-    const headers = Object.fromEntries(new Headers(this.init?.headers ?? {}));
-    if (this.size > 0) {
-      headers.Range = `bytes=${this.size}-`;
-    }
-
-    const response = await this.fetch(new Request(this.request), {
-      ...this.init,
-      headers,
-      signal: this.abortController.signal,
-    });
-
-    this.contentType = response.headers.get('content-type') ?? '';
-    this.contentDisposition = response.headers.get('content-disposition') ?? '';
-
-    let remainingContentLength: number | null = null;
-    if (response.headers.has('content-length')) {
-      remainingContentLength = Number(response.headers.get('content-length'));
-    }
-
-    // set this.contentLength if we didn't submit a partial request
-    if (
-      this.size === 0 &&
-      this.contentLength == null &&
-      remainingContentLength != null
-    ) {
-      this.contentLength = remainingContentLength;
-    }
-
-    if (!response.body) throw new Error('Did not receive a response body');
-
-    const noMoreContent = remainingContentLength === 0;
-    // Content-Range needs to be in Access-Control-Expose-Headers. If not, then
-    // try to infer based on the remaining content length and the total content
-    // length.
-    const contentRange = response.headers.has('content-range')
-      ? parseContentRangeHeader(response.headers.get('content-range'))
-      : inferContentRange(remainingContentLength, this.contentLength);
-    const rangeNotSatisfiable =
-      response.status === HTTP_STATUS_REQUESTED_RANGE_NOT_SATISFIABLE;
-
-    if (rangeNotSatisfiable && !noMoreContent) {
-      throw new Error('Range could not be satisfied');
-    }
-
-    if (
-      !noMoreContent &&
-      response.status !== HTTP_STATUS_OK &&
-      response.status !== HTTP_STATUS_PARTIAL_CONTENT
-    ) {
-      throw new HttpNotFound(this.request.toString());
-    }
-
-    if (response.status === HTTP_STATUS_PARTIAL_CONTENT) {
-      if (contentRange.type === 'invalid-range')
-        throw new Error('Invalid content-range header');
-      if (contentRange.type === 'unsatisfied-range')
-        throw new Error('Range could not be satisfied');
-
-      let start: number = 0;
-      if (contentRange.type === 'range') {
-        start = contentRange.start;
-      }
-
-      this.chunks = sliceChunks(this.chunks, start);
-    } else if (!noMoreContent) {
+  /** Resolves once the response arrives, also for a call made while it is on its way. */
+  connect() {
+    if (!this.open) {
+      this.open = true;
       this.chunks = [];
+      const request = new AbortController();
+      this.request = request;
+      this.connection = { request, opened: this.openResponse(request) };
     }
+    return this.connection!.opened;
+  }
 
-    this.activeNetworkStream = response.body;
-    this.activeNetworkStreamReader = this.activeNetworkStream.getReader();
+  private async openResponse(request: AbortController) {
+    try {
+      const response = await this.fetch(new Request(this.url), {
+        ...this.init,
+        signal: request.signal,
+      });
+      if (response.status !== 200) {
+        const url = this.url instanceof Request ? this.url.url : this.url;
+        throw new Error(httpStatusMessage(response.status, url));
+      }
+      if (!response.body) throw new Error('Did not receive a response body');
+      // Closed while the response was on its way.
+      if (this.request !== request) {
+        response.body.cancel().catch(() => {});
+        return;
+      }
+      this.contentType = response.headers.get('content-type') ?? '';
+      this.contentDisposition =
+        response.headers.get('content-disposition') ?? '';
+      this.reader = response.body.getReader();
+    } catch (error) {
+      // Aborted with the error, so streams waiting on it error too.
+      if (this.request === request) {
+        this.open = false;
+        this.release(error);
+      }
+      throw error;
+    }
   }
 
   close() {
-    if (!this.abortController) return;
-    this.abortController.abort(StopSignal);
-    this.cleanupAfterAbort();
+    this.open = false;
+    this.release();
   }
 
   getStream() {
-    let chunkIndex = 0;
-    return new ReadableStream({
+    let index = 0;
+    return new ReadableStream<Uint8Array>({
       pull: async (controller) => {
-        if (!this.connected) {
+        if (
+          !this.open ||
+          (index === this.chunks.length && (await this.readNext()).done)
+        ) {
           controller.close();
+          return;
         }
-
-        if (chunkIndex > this.chunks.length)
-          throw new Error('Did chunks get truncated?');
-
-        if (chunkIndex === this.chunks.length) {
-          const result = await this.readNextNetworkChunk();
-          if (result.done) {
-            controller.close();
-            return;
-          }
-        }
-
-        // invariant: chunkIndex < this.chunks.length
-        controller.enqueue(this.chunks[chunkIndex++]);
+        controller.enqueue(this.chunks[index++]);
       },
     });
   }
 
-  private promise: Promise<ReadableStreamReadResult<Uint8Array>> | null = null;
-
-  private readNextNetworkChunk() {
-    if (!this.activeNetworkStreamReader)
-      return Promise.resolve<ReadableStreamReadDoneResult<Uint8Array>>({
-        done: true,
-        value: undefined,
-      });
-
-    if (!this.promise) {
-      this.promise = this.activeNetworkStreamReader
-        .read()
-        .then((result) => {
-          if (!result.done) {
-            this.chunks.push(result.value as Uint8Array<ArrayBuffer>);
-          } else if (this.contentLength === null) {
-            // Entire stream finished but had no Content-Length header; treat full cache as total length
-            this.contentLength = this.size;
-          }
-          return result;
-        })
-        .finally(() => {
-          this.promise = null;
-        });
-    }
-    return this.promise;
-  }
-
   async blob() {
     await this.connect();
-
-    const stream = this.getStream();
-    const sink = new WritableStream();
-    await stream.pipeTo(sink);
+    await this.getStream().pipeTo(new WritableStream());
     return new Blob(this.chunks, { type: this.contentType });
   }
 
-  private cleanupAfterAbort() {
-    this.activeNetworkStreamReader = null;
-    this.activeNetworkStream = null;
-    this.abortController = null;
+  // A pooled fetch holds its request until the caller's signal aborts.
+  private release(reason: unknown = StopSignal) {
+    this.reader = undefined;
+    this.request?.abort(reason);
+    this.request = undefined;
+  }
+
+  // A stream pulled while connecting waits for the response; one whose
+  // connection was closed ends, and one whose connection failed errors.
+  private async readNext(): Promise<ReadableStreamReadResult<Uint8Array>> {
+    const { connection } = this;
+    if (connection)
+      await connection.opened.catch((error) => {
+        if (connection.request.signal.reason !== StopSignal) throw error;
+      });
+    const { reader } = this;
+    if (!reader) return DONE;
+    this.pending ??= reader
+      .read()
+      .then((result) => {
+        if (result.done) this.release();
+        else this.chunks.push(result.value as Uint8Array<ArrayBuffer>);
+        return result;
+      })
+      .finally(() => {
+        this.pending = undefined;
+      });
+    return this.pending;
   }
 }

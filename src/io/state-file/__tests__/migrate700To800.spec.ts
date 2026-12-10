@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { migrateManifest } from '@/src/io/state-file/migrations';
 import { ManifestSchema } from '@/src/io/state-file/schema';
+import { MANIFEST_VERSION } from '@/src/io/state-file/serialize';
 import { DEFAULT_SEGMENTATION_DISPLAY } from '@/src/segmentation/model';
 
 const tumor = {
@@ -83,7 +84,7 @@ describe('7.0.0 to 8.0.0 migration', () => {
       ),
     });
 
-    expect(migrated.version).toBe('9.0.0');
+    expect(migrated.version).toBe(MANIFEST_VERSION);
     expect(migrated).not.toHaveProperty('selectedSegment');
     expect(migrated).not.toHaveProperty('segments');
     expect(migrated).not.toHaveProperty('segmentations');

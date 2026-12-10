@@ -61,8 +61,11 @@ export const createViewLayoutUtils = (page: Page, scratch: Scratch) => {
     );
 
   const viewAction = async (index: number, title: string) => {
-    await openViewActions(index);
+    const menu = await openViewActions(index);
     await utils.overlayOption(title).click();
+    // The menu closes on a choice. Until it has, its button can still report
+    // the menu as open, so reopening it at once would skip the click.
+    await expect(menu).toBeHidden();
   };
 
   const expectMenuItemDisabled = async (title: string, disabled = true) => {

@@ -10,7 +10,7 @@ import {
   importDataSources,
 } from '@/src/io/import/importDataSources';
 import { useDICOMStore } from '@/src/store/datasets-dicom';
-import { useMessageStore } from '@/src/store/messages';
+import { reportError as addError, useMessageStore } from '@/src/store/messages';
 import { useDicomMetaStore } from '@/src/store/dicom-web/dicom-meta-store';
 import {
   searchForStudies,
@@ -22,6 +22,10 @@ import {
   Instance,
 } from '@/src/core/dicom-web-api';
 import { useViewStore } from '@/src/store/views';
+import {
+  isVolumeResult,
+  type ImportDataSourcesResult,
+} from '@/src/io/import/common';
 
 const DICOM_WEB_URL_PARAM = 'dicomweb';
 
@@ -71,6 +75,51 @@ const importSettled = (results: PromiseSettledResult<Instance[]>[]) => {
       error: failure.reason,
     });
 };
+
+/**
+ * The volume to show from a series download, or undefined when every file was
+ * skipped. Files that failed beside a loaded volume are reported without
+ * hiding it.
+ */
+function primaryVolumeResult(
+  results: ImportDataSourcesResult[],
+  reportError: typeof addError
+) {
+  const failures = results.filter((result) => result.type === 'error');
+  const selectable = results.filter(isVolumeResult);
+  if (selectable.length === 0) {
+    // The series' import has told the user why it skipped these files.
+    if (results.every((result) => result.type === 'ok')) return undefined;
+    throw (
+      failures[0]?.error ??
+      new Error('The series contains no supported image data')
+    );
+  }
+  // One notice for the series, however many of its files failed.
+  const failedFiles = failures.reduce(
+    (count, { dataSource }) =>
+      count +
+      (dataSource.type === 'collection' ? dataSource.sources.length : 1),
+    0
+  );
+  if (failures.length > 0)
+    reportError(
+      `${failedFiles} of the DICOM series' files failed to load; the volume may be incomplete`,
+      {
+        error: failures[0].error,
+        details: failures.map(({ error }) => error.message).join('\n'),
+      }
+    );
+  // A series holding overlapping acquisitions loads as several volumes;
+  // show the one with the most slices rather than whichever import
+  // happened to finish first.
+  const dicomStore = useDICOMStore();
+  const sliceCount = (result: (typeof selectable)[number]) =>
+    dicomStore.volumeInfo[result.dataID]?.NumberOfSlices ?? 0;
+  return selectable.reduce((best, result) =>
+    sliceCount(result) > sliceCount(best) ? result : best
+  );
+}
 
 /**
  * Collect DICOM data from DICOMWeb
@@ -164,25 +213,28 @@ export const useDicomWebStore = defineStore('dicom-web', () => {
   };
 
   const volumes = ref({} as Progress);
+  const patchProgress = (key: string, patch: Partial<VolumeProgress>) => {
+    volumes.value[key] = { ...volumes.value[key], ...patch };
+  };
 
-  const downloadVolume = async (volumeKey: string) => {
+  const downloadVolume = async (
+    volumeKey: string,
+    retrieve = fetchSeries,
+    importSources = importDataSources,
+    reportError = addError
+  ) => {
     const dicoms = useDicomMetaStore();
 
     if (!isDownloadable(volumes.value[volumeKey])) return;
 
-    volumes.value[volumeKey] = {
-      ...volumes.value[volumeKey],
-      state: 'Pending',
-      loaded: 0,
-      total: 0,
-    };
+    patchProgress(volumeKey, { state: 'Pending', loaded: 0, total: 0 });
 
     const progressCallback = ({ loaded, total }: ProgressEvent) => {
-      volumes.value[volumeKey] = {
-        ...volumes.value[volumeKey],
-        loaded,
-        total,
-      };
+      patchProgress(volumeKey, { loaded, total });
+    };
+
+    const failed = () => {
+      patchProgress(volumeKey, { state: 'Error', loaded: 0 });
     };
 
     try {
@@ -195,7 +247,7 @@ export const useDicomWebStore = defineStore('dicom-web', () => {
         studyInstanceUID: studyInfo.StudyInstanceUID,
         seriesInstanceUID: volumeInfo.SeriesInstanceUID,
       };
-      const files = await fetchSeries(
+      const files = await retrieve(
         cleanHost.value,
         seriesInfo,
         progressCallback
@@ -205,28 +257,21 @@ export const useDicomWebStore = defineStore('dicom-web', () => {
         throw new Error('Could not fetch series');
       }
 
-      const [loadResult] = await importDataSources(files.map(fileToDataSource));
-      if (!loadResult) {
+      const results = await importSources(files.map(fileToDataSource));
+      if (results.length === 0) {
         throw new Error('Did not receive a load result');
       }
-      if (loadResult.type === 'error') {
-        throw loadResult.error;
+      const primaryResult = primaryVolumeResult(results, reportError);
+      if (!primaryResult) {
+        failed();
+        return;
       }
-
-      const selection = convertSuccessResultToDataSelection(loadResult);
+      const selection = convertSuccessResultToDataSelection(primaryResult);
       useViewStore().setDataForAllViews(selection);
-      volumes.value[volumeKey] = {
-        ...volumes.value[volumeKey],
-        state: 'Done',
-      };
+      patchProgress(volumeKey, { state: 'Done' });
     } catch (error) {
-      const messageStore = useMessageStore();
-      messageStore.addError('Failed to load DICOM', { error: error as Error });
-      volumes.value[volumeKey] = {
-        ...volumes.value[volumeKey],
-        state: 'Error',
-        loaded: 0,
-      };
+      reportError('Failed to load DICOM', { error: error as Error });
+      failed();
     }
   };
 
@@ -303,17 +348,14 @@ export const useDicomWebStore = defineStore('dicom-web', () => {
   loadedDicoms.$onAction(({ name, args, after }) => {
     if (name !== 'deleteVolume') return;
 
+    const [loadedVolumeKey] = args;
+    const seriesInstanceUID =
+      loadedDicoms.volumeInfo[loadedVolumeKey]?.SeriesInstanceUID ?? '';
+
+    // Downloading a split series again restores a deleted volume beside its siblings.
     after(() => {
-      const [loadedVolumeKey] = args;
-      const volumeKey = Object.keys(volumes.value).find((key) =>
-        loadedVolumeKey.startsWith(key)
-      );
-      if (volumeKey)
-        volumes.value[volumeKey] = {
-          ...volumes.value[volumeKey],
-          state: 'Remote',
-          loaded: 0,
-        };
+      if (!seriesInstanceUID || !(seriesInstanceUID in volumes.value)) return;
+      patchProgress(seriesInstanceUID, { state: 'Remote', loaded: 0 });
     });
   });
 

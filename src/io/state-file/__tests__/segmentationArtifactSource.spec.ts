@@ -134,7 +134,7 @@ describe('image segments wire shape', () => {
 });
 
 describe('manifest version', () => {
-  it('writes the image segment ownership version', () => {
-    expect(MANIFEST_VERSION).toBe('9.0.0');
+  it('writes the version that records image grids', () => {
+    expect(MANIFEST_VERSION).toBe('9.1.0');
   });
 });

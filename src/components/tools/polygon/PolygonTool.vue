@@ -77,7 +77,6 @@ import {
   rasterizePolygon,
   rasterizeTargetDisabledReason,
 } from '@/src/segmentation/editing/rasterizePolygon';
-import { isCineImage } from '@/src/core/cine/isCineImage';
 import { useImageCacheStore } from '@/src/store/image-cache';
 import { frameOfReferenceToImageSliceAndAxis } from '@/src/utils/frameOfReference';
 
@@ -212,8 +211,6 @@ export default defineComponent({
     function rasterizeDisabledReason(toolId: ToolID) {
       const tool = activeToolStore.toolByID[toolId];
       if (!tool) return 'No polygon is available for rasterization';
-      if (isCineImage(tool.imageID))
-        return 'Rasterization is not supported for cine images';
       if (!rasterizeFrame(toolId))
         return 'The polygon must align with a loaded image slice';
       return rasterizeTargetDisabledReason(tool.imageID, tool.segmentId);
@@ -221,7 +218,7 @@ export default defineComponent({
 
     function rasterize(toolId: ToolID) {
       const tool = activeToolStore.toolByID[toolId];
-      if (!tool || isCineImage(tool.imageID)) return;
+      if (!tool) return;
       const plane = rasterizeFrame(toolId);
       if (!plane) return;
 

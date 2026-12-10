@@ -8,6 +8,17 @@ import { COMPOUND_EXTENSIONS } from '@/src/utils/path';
 
 const MAX_ERROR_LENGTH = 4000;
 
+/**
+ * An error's message and stack. Chromium's `stack` begins with the message;
+ * Firefox's and WebKit's hold only the frames, so the message is added.
+ */
+export const errorText = (error: Error) => {
+  const head = String(error);
+  const { stack } = error;
+  if (!stack) return head;
+  return stack.startsWith(head) ? stack : `${head}\n${stack}`;
+};
+
 const getBrowserInfo = (): string =>
   typeof navigator !== 'undefined' ? navigator.userAgent : 'unknown';
 
@@ -25,7 +36,7 @@ const formatScalarType = (constructorName: string): string =>
 
 const formatError = (error?: Error): string => {
   if (!error) return 'No error details available';
-  const text = error.stack ?? String(error);
+  const text = errorText(error);
   return text.length > MAX_ERROR_LENGTH
     ? `${text.slice(0, MAX_ERROR_LENGTH)}\n... (truncated)`
     : text;

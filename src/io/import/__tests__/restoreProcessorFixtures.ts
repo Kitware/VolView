@@ -3,6 +3,7 @@ import type { ImportHandler } from '@/src/io/import/common';
 import type { RestoreProcessors } from '@/src/io/import/importDataSources';
 import { restoreStateFile } from '@/src/io/import/processors/restoreStateFile';
 import { Skip } from '@/src/utils/evaluateChain';
+import { useMessageStore } from '@/src/store/messages';
 import {
   deserializeSegmentation,
   type LabelmapIO,
@@ -62,3 +63,9 @@ export const restoreWithIO =
   (io: LabelmapIO) =>
   (options: Parameters<typeof deserializeSegmentation>[0]) =>
     deserializeSegmentation({ ...options, io });
+
+/** The details of the notice a restore raises for content it left out. */
+export const restoreNoticeDetails = () =>
+  useMessageStore().messages.find(
+    (message) => message.title === 'Some scene content could not be restored'
+  )?.options.details;

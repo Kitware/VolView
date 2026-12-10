@@ -8,10 +8,7 @@ import { migrateManifest } from '@/src/io/state-file/migrations';
 import { useSegmentStore } from '@/src/segmentation/segments';
 import { ManifestSchema, type Manifest } from '@/src/io/state-file/schema';
 import { MANIFEST_VERSION } from '@/src/io/state-file/serialize';
-import {
-  deserializeSegmentation,
-  type LabelmapIO,
-} from '@/src/segmentation/io/stateFile';
+import type { LabelmapIO } from '@/src/segmentation/io/stateFile';
 import {
   addSegment,
   inMemoryArtifactIO,
@@ -26,9 +23,11 @@ import {
   voxelCount,
   type Index3,
   boundMasks,
+  restoreSegmentationFrom,
   compositeLabelmap,
 } from '@/src/segmentation/__tests__/segmentMaskFixtures';
 import { SEGMENT_VALUE } from '@/src/segmentation/masks/labelValue';
+import { useSegmentationStore } from '@/src/segmentation/store';
 import { labelmapScalars } from '@/src/segmentation/io/labelmap';
 
 // ---------------------------------------------------------------------------
@@ -86,12 +85,17 @@ function pointNodeAtTumorEntry(manifest: any) {
 const restoredSegment = (name: string, imageId = 'new-1') =>
   useSegmentStore().segments.findSegmentByName(imageId, name)!.id;
 
-// Tumor's mask starts at parent index [1, 1, 1].
-const expectTumorOnParentGrid = () => {
-  const mask = store().maskVoxels(restoredSegment('Tumor')).image();
+// A mask voxel sits on the parent voxel offset from its extent's low corner.
+const expectMaskOnParentGrid = (
+  name: string,
+  corner: Index3,
+  maskIndex: Index3 = [0, 0, 0]
+) => {
+  const mask = store().maskVoxels(restoredSegment(name)).image();
   const parent = parentImage('new-1');
-  expect(Array.from(mask.indexToWorld([1, 0, 0] as never))).toEqual(
-    Array.from(parent.indexToWorld([2, 1, 1] as never))
+  const parentIndex = corner.map((value, axis) => value + maskIndex[axis]);
+  expect(Array.from(mask.indexToWorld(maskIndex as never))).toEqual(
+    Array.from(parent.indexToWorld(parentIndex as never))
   );
   expect(Array.from(mask.getDirection())).toEqual(
     Array.from(parent.getDirection())
@@ -126,16 +130,11 @@ async function roundTrip(io: LabelmapIO, tamper?: (manifest: any) => void) {
   setActivePinia(createPinia());
   await seatImage('new-1', { ...GRID, name: 'CT A' });
   await seatImage('new-2', { ...GRID, name: 'CT B' });
-  const result = await deserializeSegmentation({
-    manifest: parsed,
-    stateFiles: stateFiles,
-    dataIDMap: { 'img-1': 'new-1', 'img-2': 'new-2' },
-    resolveSegment: useSegmentStore().deserialize(parsed, {
-      'img-1': 'new-1',
-      'img-2': 'new-2',
-    }),
-    io: io,
-  });
+  const result = await restoreSegmentationFrom(
+    { parsed, stateFiles },
+    { 'img-1': 'new-1', 'img-2': 'new-2' },
+    io
+  );
   await nextTick();
   return result;
 }
@@ -184,13 +183,7 @@ describe('bounded masks through the state file', () => {
     // Each import adopts the incoming registry afresh, so the second pass
     // brings its own segments rather than landing on the first pass's records.
     const restore = () =>
-      deserializeSegmentation({
-        manifest: parsed,
-        stateFiles: stateFiles,
-        dataIDMap: dataIDMap,
-        resolveSegment: useSegmentStore().deserialize(parsed, dataIDMap),
-        io: io,
-      });
+      restoreSegmentationFrom({ parsed, stateFiles }, dataIDMap, io);
     await restore();
     await restore();
     await nextTick();
@@ -271,16 +264,11 @@ describe('bounded masks through the state file', () => {
       outlineThickness: 7,
     });
 
-    await deserializeSegmentation({
-      manifest: parsed,
-      stateFiles: stateFiles,
-      dataIDMap: { 'img-1': 'img-1', 'img-2': 'img-2' },
-      resolveSegment: useSegmentStore().deserialize(parsed, {
-        'img-1': 'img-1',
-        'img-2': 'img-2',
-      }),
-      io: io,
-    });
+    await restoreSegmentationFrom(
+      { parsed, stateFiles },
+      { 'img-1': 'img-1', 'img-2': 'img-2' },
+      io
+    );
     await nextTick();
 
     expect(registry.displayOf('img-1').fillOpacity).toBe(0.9);
@@ -463,11 +451,12 @@ describe('bounded masks through the state file', () => {
     });
   });
 
-  it('puts a mask on the parent grid whatever geometry its codec kept', async () => {
+  // Legacy vtk stores no direction, so what it reads back says nothing.
+  it('puts a mask on the parent grid when its codec keeps no placement', async () => {
+    useSegmentationStore().saveFormat = 'vtk';
     await buildScene();
     const io = inMemoryArtifactIO();
 
-    // A codec that stores no spacing or direction reads back other ones.
     await roundTrip(io, () =>
       io.written.forEach((labelmap) => {
         labelmap.setSpacing([1, 1, 1]);
@@ -475,7 +464,115 @@ describe('bounded masks through the state file', () => {
       })
     );
 
-    expectTumorOnParentGrid();
+    expectMaskOnParentGrid('Tumor', [1, 1, 1], [1, 0, 0]);
+  });
+
+  it('skips a mask saved on another grid than its image has now', async () => {
+    await buildScene();
+    const io = inMemoryArtifactIO();
+
+    // The parent kept its shape and moved: the saved bounds still fit.
+    const result = await roundTrip(io, () =>
+      io.written.forEach((labelmap) => {
+        const [x, y, z] = labelmap.getOrigin();
+        labelmap.setOrigin([x, y, z + GRID.spacing[2]]);
+      })
+    );
+
+    expect(store().maskOf(restoredSegment('Tumor'))).toBeUndefined();
+    expect(result.skipped).toContainEqual({
+      name: 'Tumor',
+      reason:
+        "its image's size, position or orientation changed since it was saved",
+    });
+  });
+});
+
+// Before 9.1.0, VolView put an Enhanced MR or CT file with per-frame positions
+// at the origin, 1 mm apart and unrotated. Loaded now, the same voxels sit on
+// the file's own grid.
+describe('a mask saved on the placeholder grid', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  async function restoreOnRealGrid(
+    tamper?: (manifest: any) => void,
+    voxels: Index3[] = [
+      [0, 0, 0],
+      [3, 3, 3],
+    ]
+  ) {
+    await seatImage('img-1', { dimensions: DIMENSIONS, name: 'Enhanced MR' });
+    const whole = addSegment('img-1', 'Whole');
+    voxels.forEach((voxel) => seedVoxel(whole, voxel));
+    await nextTick();
+    const io = inMemoryArtifactIO();
+    const { parsed, stateFiles } = await serializeToStateFiles(
+      manifestForImages(['img-1']),
+      io,
+      tamper
+    );
+
+    setActivePinia(createPinia());
+    await seatImage('new-1', { ...GRID, name: 'Enhanced MR' });
+    const result = await restoreSegmentationFrom(
+      { parsed, stateFiles },
+      { 'img-1': 'new-1' },
+      io
+    );
+    await nextTick();
+    return result;
+  }
+
+  it('is placed by index when it covers the whole image', async () => {
+    const result = await restoreOnRealGrid();
+
+    expect(result.skipped).toEqual([]);
+    expect(markedVoxels(restoredSegment('Whole'))).toEqual([
+      [0, 0, 0, SEGMENT_VALUE],
+      [3, 3, 3, SEGMENT_VALUE],
+    ]);
+    expect(store().maskOf(restoredSegment('Whole'))?.extent).toEqual([
+      0, 3, 0, 3, 0, 3,
+    ]);
+  });
+
+  // Main saved a painted mask bounded to the voxels it covered, its origin at
+  // the box's low corner on the placeholder grid.
+  it('is placed by index at its extent when it covers part of the image', async () => {
+    const result = await restoreOnRealGrid(undefined, [
+      [1, 2, 1],
+      [2, 3, 2],
+    ]);
+
+    expect(result.skipped).toEqual([]);
+    expect(markedVoxels(restoredSegment('Whole'))).toEqual([
+      [1, 2, 1, SEGMENT_VALUE],
+      [2, 3, 2, SEGMENT_VALUE],
+    ]);
+    expect(store().maskOf(restoredSegment('Whole'))?.extent).toEqual([
+      1, 2, 2, 3, 1, 2,
+    ]);
+    expectMaskOnParentGrid('Whole', [1, 2, 1]);
+  });
+
+  it('is skipped when its session recorded the grid it was saved on', async () => {
+    const result = await restoreOnRealGrid((manifest) => {
+      manifest.datasets[0].grid = {
+        dimensions: DIMENSIONS,
+        origin: [0, 0, 0],
+        spacing: [1, 1, 1],
+        direction: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+      };
+    });
+
+    expect(store().maskOf(restoredSegment('Whole'))).toBeUndefined();
+    expect(result.skipped).toContainEqual({
+      name: 'Whole',
+      reason:
+        "its image's size, position or orientation changed since it was saved",
+    });
   });
 });
 

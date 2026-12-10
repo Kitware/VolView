@@ -1,9 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  decodeNativeFrame,
-  FrameCache,
-  type DecodedFrame,
-} from '../frameCache';
+import { FrameCache, type DecodedFrame } from '../frameCache';
 
 const MiB = 1024 * 1024;
 
@@ -45,31 +41,5 @@ describe('FrameCache', () => {
     expect(cache.has(0)).toBe(true);
     expect(cache.has(1)).toBe(false);
     expect(cache.has(2)).toBe(true);
-  });
-});
-
-describe('decodeNativeFrame', () => {
-  it('decodes pixel-interleaved native RGB frames', () => {
-    const decoded = decodeNativeFrame(Uint8Array.from([1, 2, 3, 4, 5, 6]), {
-      width: 2,
-      height: 1,
-      samplesPerPixel: 3,
-      photometric: 'RGB',
-      planarConfiguration: 0,
-    });
-
-    expect(Array.from(decoded.rgb)).toEqual([1, 2, 3, 4, 5, 6]);
-  });
-
-  it('decodes plane-interleaved native RGB frames', () => {
-    const decoded = decodeNativeFrame(Uint8Array.from([1, 4, 2, 5, 3, 6]), {
-      width: 2,
-      height: 1,
-      samplesPerPixel: 3,
-      photometric: 'RGB',
-      planarConfiguration: 1,
-    });
-
-    expect(Array.from(decoded.rgb)).toEqual([1, 2, 3, 4, 5, 6]);
   });
 });

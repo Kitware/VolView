@@ -20,6 +20,7 @@ import {
   lockSegment,
 } from '@/src/segmentation/__tests__/segmentMaskFixtures';
 import { SEGMENT_VALUE } from '@/src/segmentation/masks/labelValue';
+import { markCine } from '@/src/core/cine/__tests__/cineFixtures';
 
 // Unit spacing and a zero origin make world points index points, Axial on K.
 
@@ -229,6 +230,17 @@ describe('rasterizing a polygon into a bounded mask', () => {
 
     expect(empty).toEqual({ segmentId: undefined });
     expect(outside).toEqual({ segmentId: undefined });
+    expect(segments().segmentList('img-1')).toEqual([]);
+    expect(store().imageMasks('img-1')).toEqual([]);
+  });
+
+  it('refuses a clip, which holds no mask, without minting a segment', () => {
+    markCine('img-1');
+
+    expect(rasterizeTargetDisabledReason('img-1', '')).toBe(
+      'A clip cannot hold a painted segmentation'
+    );
+    expect(rasterize(undefined)).toEqual({ segmentId: undefined });
     expect(segments().segmentList('img-1')).toEqual([]);
     expect(store().imageMasks('img-1')).toEqual([]);
   });

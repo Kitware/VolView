@@ -760,7 +760,7 @@ describe('flat segment list on a cine image', () => {
       expect(control.attributes('disabled')).toBeDefined()
     );
     expect(wrapper.get('.display-controls').text()).toMatch(
-      /a clip has no segmentation to display/i
+      /a clip cannot hold a painted segmentation/i
     );
   });
 

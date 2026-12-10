@@ -3,7 +3,7 @@ import type { SegmentResolver } from '@/src/segmentation/segments';
 import { Maybe } from '@/src/types';
 import type { AnnotationToolStore } from '@/src/store/tools/useAnnotationTool';
 import { defineStore } from 'pinia';
-import { computed, ref, watch } from 'vue';
+import { computed, ref } from 'vue';
 import { useCropStore } from './crop';
 import { useCrosshairsToolStore } from './crosshairs';
 import { usePaintToolStore } from './paint';
@@ -15,55 +15,71 @@ import { useToolSelectionStore } from './toolSelection';
 import { useViewStore } from '@/src/store/views';
 import { useCurrentImage } from '@/src/composables/useCurrentImage';
 import { getEnFaceUnavailableReason } from '@/src/enface/availability';
+import { labelmapUnavailableReason } from '@/src/segmentation/availability';
+import { windowingUnavailableReason } from '@/src/store/view-configs/windowing';
 import {
   EffectiveView,
   getEffectiveView,
 } from '@/src/core/views/effectiveView';
 
-const CINE_DISALLOWED_TOOLS = new Set([
-  Tools.Paint,
-  Tools.Crop,
-  Tools.Crosshairs,
-]);
+type ViewToolRule = {
+  unavailable: ReadonlySet<Tools>;
+  reason: string;
+};
 
-const EN_FACE_TOOLS = new Set([
-  Tools.Select,
-  Tools.WindowLevel,
-  Tools.Pan,
-  Tools.Zoom,
-  Tools.Crosshairs,
-  Tools.Paint,
-  Tools.Rectangle,
-  Tools.Ruler,
-  Tools.Polygon,
-]);
+/**
+ * The tools each kind of view cannot use, keyed by effective view kind. A
+ * selected tool stays selected when focus moves to a view that refuses it,
+ * shown disabled there, since focus moves often.
+ */
+const VIEW_TOOL_RULES: Partial<Record<EffectiveView['kind'], ViewToolRule>> = {
+  cine: {
+    unavailable: new Set([Tools.Paint, Tools.Crop, Tools.Crosshairs]),
+    reason: 'This tool is unavailable for a cine clip.',
+  },
+  enface: {
+    unavailable: new Set([Tools.Crop]),
+    reason:
+      'This tool is unavailable on an En face projection. Switch to a slice view to use it.',
+  },
+  oblique: {
+    unavailable: new Set([
+      Tools.Paint,
+      Tools.Crop,
+      Tools.Crosshairs,
+      Tools.Rectangle,
+      Tools.Polygon,
+      Tools.Ruler,
+    ]),
+    reason: 'This tool is unavailable in an oblique view.',
+  },
+};
+
+/** The rule refusing `tool` in the view, if any. */
+function viewToolRule(tool: Tools, effective: EffectiveView | null) {
+  // An empty En face slot offers the tools En face does.
+  const kind =
+    effective?.viewInfo.type === 'EnFace' ? 'enface' : effective?.kind;
+  const rule = kind && VIEW_TOOL_RULES[kind];
+  return rule && rule.unavailable.has(tool) ? rule : undefined;
+}
 
 export function isToolAllowedFor(tool: Tools, effective: EffectiveView | null) {
-  if (effective?.viewInfo.type === 'EnFace') return EN_FACE_TOOLS.has(tool);
-  if (effective?.kind === 'cine' && CINE_DISALLOWED_TOOLS.has(tool))
-    return false;
-  return true;
+  return !viewToolRule(tool, effective);
 }
 
 export function getToolUnavailableReason(
   tool: Tools,
   effective: EffectiveView | null
 ) {
-  if (!isToolAllowedFor(tool, effective)) {
-    return effective?.viewInfo.type === 'EnFace'
-      ? 'This tool is unavailable on an En face projection. Switch to a slice view to use it.'
-      : 'This tool is unavailable for a cine clip.';
-  }
+  const rule = viewToolRule(tool, effective);
+  if (rule) return rule.reason;
   if (effective?.viewInfo.type !== 'EnFace' || tool === Tools.Select)
     return null;
   return getEnFaceUnavailableReason(effective.renderDataID);
 }
 
 const activeEffectiveView = () => getEffectiveView(useViewStore().activeView);
-
-function coerceForEffective(tool: Tools, effective: EffectiveView | null) {
-  return isToolAllowedFor(tool, effective) ? tool : Tools.Select;
-}
 
 // TODO move these types out
 export const AnnotationToolStoreMap: Record<
@@ -138,34 +154,40 @@ export const useToolStore = defineStore('tool', () => {
   const { currentImageID } = useCurrentImage('global');
 
   function setCurrentTool(tool: Tools) {
-    const effective = activeEffectiveView();
-    const coerced = coerceForEffective(tool, effective);
-    if (coerced === tool && getToolUnavailableReason(tool, effective)) return;
-    applyToolSelection(coerced);
+    if (getToolUnavailableReason(tool, activeEffectiveView())) return;
+    applyToolSelection(tool);
   }
 
-  function applyToolSelection(coerced: Tools) {
-    if (currentTool.value === coerced) {
+  function applyToolSelection(tool: Tools) {
+    if (currentTool.value === tool) {
       return;
     }
-    if (!setupTool(coerced)) {
+    if (!setupTool(tool)) {
       return;
     }
     teardownTool(currentTool.value);
-    currentTool.value = coerced;
+    currentTool.value = tool;
   }
 
   // Shared by the toolbar and the Paint hints, so no hint asks for a disabled tool.
   const paintUnavailableReason = computed(() => {
     if (!currentImageID.value) return 'Load an image to paint';
-    const effective = activeEffectiveView();
-    if (effective?.kind === 'cine') return 'A clip cannot be painted';
-    if (effective?.viewInfo.type === 'EnFace')
-      return getToolUnavailableReason(Tools.Paint, effective) ?? '';
-    if (effective?.kind === 'oblique')
-      return 'Painting is not available in an oblique view';
-    return '';
+    return (
+      labelmapUnavailableReason(currentImageID.value) ||
+      (getToolUnavailableReason(Tools.Paint, activeEffectiveView()) ?? '')
+    );
   });
+
+  // Why the toolbar disables a tool in the active view, if it does.
+  function toolUnavailableReason(tool: Tools) {
+    if (tool === Tools.Paint) return paintUnavailableReason.value || undefined;
+    const viewReason = getToolUnavailableReason(tool, activeEffectiveView());
+    if (viewReason) return viewReason;
+    if (tool === Tools.WindowLevel)
+      return windowingUnavailableReason(currentImageID.value) || undefined;
+    if (!currentImageID.value) return 'Load an image to use this tool.';
+    return undefined;
+  }
 
   function activateTemporaryCrosshairs() {
     if (toolBeforeTemporaryCrosshairs.value !== undefined) return;
@@ -181,18 +203,8 @@ export const useToolStore = defineStore('tool', () => {
     if (previous === undefined) return;
     toolBeforeTemporaryCrosshairs.value = undefined;
     useCrosshairsToolStore().setDragging(false);
-    applyToolSelection(coerceForEffective(previous, activeEffectiveView()));
+    applyToolSelection(previous);
   }
-
-  watch(
-    () => coerceForEffective(currentTool.value, activeEffectiveView()),
-    (coerced) => {
-      if (coerced === currentTool.value) return;
-      teardownTool(currentTool.value);
-      currentTool.value = coerced;
-    },
-    { immediate: true }
-  );
 
   function serialize(state: StateFile) {
     const { tools } = state.manifest;
@@ -221,16 +233,14 @@ export const useToolStore = defineStore('tool', () => {
       );
 
     if (manifest.tools?.current) {
-      currentTool.value = coerceForEffective(
-        manifest.tools.current,
-        activeEffectiveView()
-      );
+      currentTool.value = manifest.tools.current;
     }
   }
 
   return {
     currentTool,
     paintUnavailableReason,
+    toolUnavailableReason,
     setCurrentTool,
     serialize,
     deserialize,

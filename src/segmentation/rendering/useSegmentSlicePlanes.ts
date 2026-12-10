@@ -26,7 +26,7 @@ import {
 import type { LPSAxis } from '@/src/types/lps';
 import type { Maybe } from '@/src/types';
 
-export type RenderedPlane = { image: vtkLabelMap; segmentIds: string[] };
+type RenderedPlane = { image: vtkLabelMap; segmentIds: string[] };
 
 const sameMasks = (a: SegmentMaskEntry[], b: SegmentMaskEntry[]) =>
   arrayEqualsWithComparator(a, b, (x, y) => x.binding === y.binding);

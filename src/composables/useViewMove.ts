@@ -1,6 +1,6 @@
 import { inject, type InjectionKey, type Ref } from 'vue';
 
-export type ViewMove = {
+type ViewMove = {
   movingViewId: Ref<string | undefined>;
   start: (viewId: string, event: PointerEvent) => void;
 };

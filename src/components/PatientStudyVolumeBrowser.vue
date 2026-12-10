@@ -13,6 +13,7 @@ import PersistentOverlay from '@/src/components//PersistentOverlay.vue';
 import SegmentationConversionProgress from '@/src/components/SegmentationConversionProgress.vue';
 import { useCurrentImage } from '@/src/composables/useCurrentImage';
 import { IMAGE_DRAG_MEDIA_TYPE } from '@/src/constants';
+import { ensureError } from '@/src/utils';
 import { useViewStore } from '@/src/store/views';
 import { useLabelmapImportStore } from '@/src/segmentation/io/labelmapImport';
 
@@ -20,9 +21,7 @@ function dicomCacheKey(volKey: string) {
   return `dicom-${volKey}`;
 }
 
-type Thumbnail =
-  | { kind: 'image'; value: string }
-  | { kind: 'text'; value: string };
+type Thumbnail = { kind: 'image'; value: string } | { kind: 'none' };
 
 export default defineComponent({
   name: 'PatientStudyVolumeBrowser',
@@ -94,53 +93,68 @@ export default defineComponent({
 
     const thumbnailCache = reactive<Record<string, Thumbnail>>({});
 
+    const thumbnailSources = () =>
+      volumeKeys.value.map((key) => {
+        const image = imageCacheStore.imageById[key];
+        return { key, image, revision: image?.thumbnailRevision.value };
+      });
+
     watch(
-      volumeKeys,
-      (keys) => {
-        keys.forEach(async (key) => {
-          const cacheKey = dicomCacheKey(key);
-          if (cacheKey in thumbnailCache) {
-            return;
-          }
+      thumbnailSources,
+      (entries, previousEntries, onCleanup) => {
+        let active = true;
+        onCleanup(() => {
+          active = false;
+        });
+        const previousByKey = new Map(
+          previousEntries?.map((entry) => [entry.key, entry])
+        );
 
-          const image = imageCacheStore.imageById[key];
-          if (!image) return;
+        entries
+          .filter(({ key, image, revision }) => {
+            const previous = previousByKey.get(key);
+            return previous?.image !== image || previous?.revision !== revision;
+          })
+          .forEach((entry) => delete thumbnailCache[dicomCacheKey(entry.key)]);
 
-          try {
-            const thumb = await image.getThumbnail();
-            if (thumb) {
-              thumbnailCache[cacheKey] = { kind: 'image', value: thumb };
-            } else {
-              thumbnailCache[cacheKey] = {
-                kind: 'text',
-                value: dicomStore.volumeInfo[key].Modality,
-              };
-            }
-          } catch (err) {
-            if (err instanceof Error) {
-              const messageStore = useMessageStore();
-              messageStore.addError('Failed to generate thumbnails', {
-                error: err,
+        entries
+          .filter(
+            (entry) =>
+              entry.image && !(dicomCacheKey(entry.key) in thumbnailCache)
+          )
+          .forEach(async ({ key, image }) => {
+            const cacheKey = dicomCacheKey(key);
+            try {
+              const thumb = await image.getThumbnail();
+              if (!active) return;
+              thumbnailCache[cacheKey] = thumb
+                ? { kind: 'image', value: thumb }
+                : { kind: 'none' };
+            } catch (err) {
+              if (!active) return;
+              useMessageStore().addError('Failed to generate thumbnails', {
+                error: ensureError(err),
                 details: `${err}. More details can be found in the developer's console.`,
               });
+              thumbnailCache[cacheKey] = { kind: 'none' };
             }
-            thumbnailCache[cacheKey] = {
-              kind: 'text',
-              value: dicomStore.volumeInfo[key].Modality,
-            };
-          }
-        });
+          });
 
         // deletion case
-        const lookup = new Set(keys.map((key) => dicomCacheKey(key)));
+        const lookup = new Set(entries.map(({ key }) => dicomCacheKey(key)));
         Object.keys(thumbnailCache).forEach((key) => {
           if (!lookup.has(key)) {
             delete thumbnailCache[key];
           }
         });
       },
-      { immediate: true, deep: true }
+      { immediate: true }
     );
+
+    const thumbnailSrc = (cacheKey: string) => {
+      const thumbnail = thumbnailCache[cacheKey];
+      return thumbnail?.kind === 'image' ? thumbnail.value : '';
+    };
 
     // --- selection --- //
 
@@ -174,6 +188,7 @@ export default defineComponent({
       selectedSome,
       toggleSelectAll,
       thumbnailCache,
+      thumbnailSrc,
       volumes,
       removeData,
       removeSelectedDICOMVolumes,
@@ -242,12 +257,7 @@ export default defineComponent({
                     cover
                     height="150"
                     width="150"
-                    :src="
-                      (thumbnailCache[volume.cacheKey] &&
-                        thumbnailCache[volume.cacheKey].kind === 'image' &&
-                        thumbnailCache[volume.cacheKey].value) ||
-                      ''
-                    "
+                    :src="thumbnailSrc(volume.cacheKey)"
                   >
                     <template v-slot:placeholder>
                       <v-row
@@ -266,10 +276,10 @@ export default defineComponent({
                         <span
                           v-else-if="
                             thumbnailCache[volume.cacheKey] &&
-                            thumbnailCache[volume.cacheKey].kind === 'text'
+                            thumbnailCache[volume.cacheKey].kind === 'none'
                           "
                         >
-                          {{ thumbnailCache[volume.cacheKey].value }}
+                          {{ volume.info.Modality }}
                         </span>
                       </v-row>
                     </template>
@@ -292,7 +302,13 @@ export default defineComponent({
                           v-if="volume.convertingToSegmentation"
                         />
                         <v-spacer v-else />
-                        <v-row no-gutters justify="start" align="end">
+                        <!-- A SEG's frames are segments times slices, not a depth. -->
+                        <v-row
+                          v-if="volume.info.kind !== 'segmentation'"
+                          no-gutters
+                          justify="start"
+                          align="end"
+                        >
                           <div class="mb-1 ml-1 text-caption">
                             [{{ volume.info.NumberOfSlices }}]
                           </div>

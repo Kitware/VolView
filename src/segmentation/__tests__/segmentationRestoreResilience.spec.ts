@@ -10,12 +10,12 @@ import { useDatasetStore } from '@/src/store/datasets';
 import { ManifestSchema, type Manifest } from '@/src/io/state-file/schema';
 import { migrateManifest } from '@/src/io/state-file/migrations';
 import { completeStateFileRestore } from '@/src/io/import/processors/restoreStateFile';
-import { useMessageStore } from '@/src/store/messages';
 import {
   boundMasks,
   cacheLabelledImage as seatLabelmap,
   makeImage,
 } from '@/src/segmentation/__tests__/segmentMaskFixtures';
+import { restoreNoticeDetails } from '@/src/io/import/__tests__/restoreProcessorFixtures';
 
 // ---------------------------------------------------------------------------
 // Resilient segment-group restore:
@@ -120,6 +120,12 @@ const restoreOrphanedGroup = () =>
     { [leafStateId(3)]: 'store-seg' }
   );
 
+const ORPHANED_SKIP = {
+  name: 'sg-tumor',
+  reason: 'parent image did not load',
+  parentImage: 'ds-missing',
+};
+
 describe('migrated segment groups: resilient restore', () => {
   beforeEach(() => {
     setActivePinia(createPinia());
@@ -195,9 +201,7 @@ describe('migrated segment groups: resilient restore', () => {
 
     expect(groups).toEqual(new Set());
     expect(boundMasks()).toEqual([]);
-    expect(skipped).toEqual([
-      { name: 'sg-tumor', reason: 'parent image did not load' },
-    ]);
+    expect(skipped).toEqual([ORPHANED_SKIP]);
   });
 
   it('a read failure skips just that group — survivors still attach', async () => {
@@ -227,10 +231,7 @@ describe('migrated segment groups: resilient restore', () => {
       { 'ds-ct': 'store-ct' }
     );
 
-    const warning = useMessageStore().messages.find(
-      (message) => message.title === 'Some scene content could not be restored'
-    );
-    expect(warning?.options.details).toContain(
+    expect(restoreNoticeDetails()).toContain(
       'labelmap: sg-tumor (labelmap source unavailable)'
     );
   });
@@ -254,10 +255,7 @@ describe('migrated segment groups: resilient restore', () => {
     expect(catalogFor('store-ct').map(nameOf)).toEqual(['Tumor (2)']);
     expect(maskCount()).toBe(1);
 
-    const warning = useMessageStore().messages.find(
-      (message) => message.title === 'Some scene content could not be restored'
-    );
-    expect(warning?.options.details).toContain(
+    expect(restoreNoticeDetails()).toContain(
       'labelmap: sg-tumor (parent image did not load)'
     );
   });
@@ -347,9 +345,7 @@ describe('migrated segment groups: resilient restore', () => {
     const { restoredImportIds: groups, skipped } = await restoreOrphanedGroup();
 
     expect(groups).toEqual(new Set());
-    expect(skipped).toEqual([
-      { name: 'sg-tumor', reason: 'parent image did not load' },
-    ]);
+    expect(skipped).toEqual([ORPHANED_SKIP]);
     expect(removeSpy).toHaveBeenCalledTimes(1);
     expect(removeSpy).toHaveBeenCalledWith('store-seg');
     expect(useImageCacheStore().imageById).not.toHaveProperty('store-seg');
@@ -379,6 +375,28 @@ describe('migrated segment groups: resilient restore', () => {
     expect(removeSpy).not.toHaveBeenCalled();
     expect(useImageCacheStore().imageById).toHaveProperty('bystander');
   });
+
+  it.each([
+    ['/Tumor.seg.nrrd', 'Tumor.seg.nrrd'],
+    ['Tumor.seg.nrrd', '/Tumor.seg.nrrd'],
+    ['d//Tumor.seg.nrrd', 'd/Tumor.seg.nrrd'],
+  ])(
+    'finds the archive member a group names as %s under %s',
+    async (path, archivePath) => {
+      seatImage('store-ct', 'CT Chest');
+      const file = new File([''], 'Tumor.seg.nrrd');
+      artifactIO.read.mockResolvedValue({ image: makeImage() });
+
+      const { restoredImportIds: groups } = await restoreGroups(
+        manifestWith([group('sg-tumor', { path })]),
+        [{ archivePath, file }],
+        { 'ds-ct': 'store-ct' }
+      );
+
+      expect(groups.has('sg-tumor')).toBe(true);
+      expect(artifactIO.read).toHaveBeenCalledWith(file);
+    }
+  );
 
   it('does not remove an explicit dataset shared with a path-less group', async () => {
     seatImage('store-ct', 'CT Chest');

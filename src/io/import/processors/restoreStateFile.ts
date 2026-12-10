@@ -9,6 +9,7 @@ import {
   ImportHandler,
   StateFileSetupResult,
 } from '@/src/io/import/common';
+import type { DataSource } from '@/src/io/import/dataSource';
 import { MANIFEST, isStateFile } from '@/src/io/state-file/serialize';
 import { omit, partition, pick, getURLBasename } from '@/src/utils';
 import { basename } from '@/src/utils/path';
@@ -29,21 +30,22 @@ import {
 } from '@/src/io/state-file/migrations';
 import { useMessageStore } from '@/src/store/messages';
 
-type LeafSource =
-  | { type: 'uri'; uri: string; name: string; mime?: string }
-  | { type: 'file'; file: File; fileType: string };
-
 type LeafSourceContext = {
   byId: Record<number, DataSourceType>;
   datasetFilePath: Record<string, string> | undefined;
   pathToFile: Record<string, File>;
+  /**
+   * One source per saved uri, shared by every archive member under it, so a
+   * session saved again lists the uri once.
+   */
+  uriSources: Map<number, DataSource>;
   onMissingFile?: (path: string) => void;
 };
 
 function resolveFileLeaf(
   src: Extract<DataSourceType, { type: 'file' }>,
   { datasetFilePath, pathToFile, onMissingFile }: LeafSourceContext
-): LeafSource[] {
+): DataSource[] {
   const filePath = datasetFilePath?.[src.fileId];
   const file = filePath ? pathToFile[filePath] : undefined;
   if (file) {
@@ -57,26 +59,29 @@ function resolveFileLeaf(
 function resolveToLeafSources(
   id: number,
   context: LeafSourceContext
-): LeafSource[] {
+): DataSource[] {
   const src = context.byId[id];
   if (!src) return [];
 
   switch (src.type) {
-    case 'uri':
-      return [
-        {
-          type: 'uri',
-          uri: src.uri,
-          name: src.name ?? getURLBasename(src.uri) ?? src.uri,
-          mime: src.mime,
-        },
-      ];
+    case 'uri': {
+      const resolved = context.uriSources.get(id) ?? {
+        type: 'uri',
+        uri: src.uri,
+        name: src.name ?? getURLBasename(src.uri) ?? src.uri,
+        mime: src.mime,
+      };
+      context.uriSources.set(id, resolved);
+      return [resolved];
+    }
 
     case 'file':
       return resolveFileLeaf(src, context);
 
     case 'archive':
-      return resolveToLeafSources(src.parent, context);
+      return resolveToLeafSources(src.parent, context).map(
+        (parent): DataSource => ({ type: 'archive', path: src.path, parent })
+      );
 
     case 'collection':
       return src.sources.flatMap((sourceId) =>
@@ -136,14 +141,33 @@ const summarizeDataSource = (
   return `${names.slice(0, 2).join(', ')}, … (${names.length} files)`;
 };
 
+/** A remote leaf's uri and the archive members down to it, so repeats can be dropped. */
+const remoteChain = (src: DataSource): string[] | undefined => {
+  if (src.type === 'uri') return [src.uri];
+  if (src.type !== 'archive') return undefined;
+  const parent = remoteChain(src.parent);
+  return parent && [...parent, src.path];
+};
+
 function prepareLeafDataSources(manifest: Manifest, datasetFiles: FileEntry[]) {
   const byId = dataSourcesById(manifest);
 
   const pathToFile: Record<string, File> = Object.fromEntries(
     datasetFiles.map((f) => [f.archivePath, f.file])
   );
+  // A file keeps the time it was saved with, so it is known as the same source.
+  manifest.dataSources.forEach((src) => {
+    if (src.type !== 'file' || src.lastModified === undefined) return;
+    const path = manifest.datasetFilePath?.[src.fileId];
+    const file = path ? pathToFile[path] : undefined;
+    if (!path || !file) return;
+    pathToFile[path] = new File([file], file.name, {
+      lastModified: src.lastModified,
+    });
+  });
 
   const datasets = manifestDatasets(manifest);
+  const uriSources = new Map<number, DataSource>();
 
   const missingFiles: Array<{ stateID: string; path: string }> = [];
   const dataSources = [
@@ -154,25 +178,45 @@ function prepareLeafDataSources(manifest: Manifest, datasetFiles: FileEntry[]) {
       byId,
       datasetFilePath: manifest.datasetFilePath,
       pathToFile,
+      uriSources,
       onMissingFile: (path) => missingFiles.push({ stateID: ds.id, path }),
     });
 
     const seen = new Set<string>();
     const uniqueSources = sources.filter((src) => {
-      if (src.type !== 'uri') return true;
-      if (seen.has(src.uri)) return false;
-      seen.add(src.uri);
+      const chain = remoteChain(src);
+      if (chain === undefined) return true;
+      const key = JSON.stringify(chain);
+      if (seen.has(key)) return false;
+      seen.add(key);
       return true;
     });
 
+    // A collection is a volume VolView assembled; a backend dataset per file is not.
+    const savedVolume = byId[ds.dataSourceId]?.type === 'collection';
     return uniqueSources.map((src) => ({
       ...src,
-      stateFileLeaf: { stateID: ds.id },
+      stateFileLeaf: {
+        stateID: ds.id,
+        ...(savedVolume ? { savedVolume } : {}),
+      },
     }));
   });
 
   return { dataSources, missingFiles };
 }
+
+const defaultRestoredDataset = (
+  primarySelection: string | undefined,
+  datasets: { id: string }[],
+  stateIDToStoreID: Record<string, string>
+) => {
+  const primary = primarySelection
+    ? stateIDToStoreID[primarySelection]
+    : undefined;
+  const first = datasets.find((ds) => ds.id in stateIDToStoreID);
+  return primary ?? (first ? stateIDToStoreID[first.id] : undefined);
+};
 
 type RestoreServices = {
   addWarning?: ReturnType<typeof useMessageStore>['addWarning'];
@@ -187,13 +231,21 @@ export type RestoreOptions = {
   missingFiles?: Array<{ stateID: string; path: string }>;
   failedLeaves?: Array<{ stateID: string; name: string }>;
   migration?: ManifestMigration;
+  /** State dataset id to how it loaded where its saved state has no target. */
+  loadedElsewhere?: Record<string, string>;
 };
 
 const restoreOptions = ({
   missingFiles = [],
   failedLeaves = [],
   migration,
-}: RestoreOptions = {}) => ({ missingFiles, failedLeaves, migration });
+  loadedElsewhere = {},
+}: RestoreOptions = {}) => ({
+  missingFiles,
+  failedLeaves,
+  migration,
+  loadedElsewhere,
+});
 
 export const createStateFileRestorer = ({
   addWarning = (title, options) => useMessageStore().addWarning(title, options),
@@ -206,7 +258,8 @@ export const createStateFileRestorer = ({
     stateIDToStoreID: Record<string, string>,
     options?: RestoreOptions
   ) {
-    const { missingFiles, failedLeaves, migration } = restoreOptions(options);
+    const { missingFiles, failedLeaves, migration, loadedElsewhere } =
+      restoreOptions(options);
     const viewStore = views ?? useViewStore();
     const byId = dataSourcesById(manifest);
     const datasets = manifestDatasets(manifest);
@@ -221,7 +274,6 @@ export const createStateFileRestorer = ({
           )
         : imageId;
     };
-    const resolvedDatasets = datasets.filter((ds) => ds.id in stateIDToStoreID);
     const unresolvedDatasets = datasets.filter(
       (ds) => !(ds.id in stateIDToStoreID)
     );
@@ -242,13 +294,11 @@ export const createStateFileRestorer = ({
       viewStore.bindViewsToData(stateID, storeID, manifest);
     });
 
-    const defaultStoreID =
-      (manifest.primarySelection
-        ? stateIDToStoreID[manifest.primarySelection]
-        : undefined) ??
-      (resolvedDatasets.length > 0
-        ? stateIDToStoreID[resolvedDatasets[0].id]
-        : undefined);
+    const defaultStoreID = defaultRestoredDataset(
+      manifest.primarySelection,
+      datasets,
+      stateIDToStoreID
+    );
 
     if (defaultStoreID !== undefined) {
       if (!manifest.viewByID) {
@@ -279,10 +329,27 @@ export const createStateFileRestorer = ({
 
     useToolStore().deserialize(manifest, resolveSegment, stateIDToStoreID);
 
-    const missingBases = unresolvedDatasets.map(({ id }) => imageName(id));
-    // Partially restored datasets need member notices; unresolved datasets are named above.
+    const notRestoredOn = (id: string, loadedAs: string) =>
+      `- image: ${imageName(id)} (${loadedAs}; the annotations, segmentations, ` +
+      'layers and view settings saved on it were not restored)';
+    const isLoadedElsewhere = (id: string | undefined) =>
+      id !== undefined && id in loadedElsewhere;
+    // Saved state has no target on its own grid when its dataset loads as
+    // several volumes or inside a larger one.
+    const [elsewhere, unresolvedHere] = partition(
+      ({ id }) => isLoadedElsewhere(id),
+      unresolvedDatasets
+    );
+    const missingBases = unresolvedHere.map(({ id }) => imageName(id));
+    const notRestored = elsewhere.map(({ id }) =>
+      notRestoredOn(id, loadedElsewhere[id])
+    );
+    // Datasets that loaded, here or elsewhere, need member notices;
+    // unresolved datasets are named above.
+    const loadedSomewhere = (stateID: string) =>
+      stateID in stateIDToStoreID || isLoadedElsewhere(stateID);
     const missingMembers = missingFiles
-      .filter(({ stateID }) => stateID in stateIDToStoreID)
+      .filter(({ stateID }) => loadedSomewhere(stateID))
       .map(
         ({ path }) => `- file: ${basename(path)} (dataset restored without it)`
       );
@@ -293,7 +360,7 @@ export const createStateFileRestorer = ({
         failedLeaves
           .filter(
             ({ stateID }) =>
-              stateID in stateIDToStoreID && manifestStateIDs.has(stateID)
+              loadedSomewhere(stateID) && manifestStateIDs.has(stateID)
           )
           .map(
             ({ name }) =>
@@ -303,11 +370,16 @@ export const createStateFileRestorer = ({
     ];
     const missing = [
       ...missingBases.map((name) => `- image: ${name}`),
+      ...notRestored,
       ...missingMembers,
       ...failedMembers,
-      ...[...(migration?.droppedMasks ?? []), ...skippedLabelmaps].map(
-        ({ name, reason }) => `- labelmap: ${name} (${reason})`
-      ),
+      ...[
+        ...(migration?.droppedMasks ?? []),
+        // Their image line already names them.
+        ...skippedLabelmaps.filter(
+          ({ parentImage }) => !isLoadedElsewhere(parentImage)
+        ),
+      ].map(({ name, reason }) => `- labelmap: ${name} (${reason})`),
     ];
     if (missing.length > 0) {
       addWarning('Some scene content could not be restored', {

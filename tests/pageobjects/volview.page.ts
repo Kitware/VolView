@@ -22,6 +22,7 @@ export const containsText = (text: string) => new RegExp(escapeRegExp(text));
 const VIEWS_2D =
   'div[data-testid~="vtk-two-view"], div[data-testid~="vtk-cine-view"]';
 const VIEW_3D = 'div[data-testid="vtk-view vtk-volume-view"]';
+const VIEW_CANVASES = 'div[data-testid~="vtk-view"] canvas';
 const TRANSITIONING = '[class*="-enter-active"], [class*="-leave-active"]';
 
 /**
@@ -147,21 +148,21 @@ export const createVolViewPage = (page: Page, scratch: Scratch) => {
     expectation
       .poll(
         () =>
-          page.evaluate(() =>
-            Array.from(
-              document.querySelectorAll('div[data-testid~="vtk-view"] canvas')
-            ).some((c) => {
-              // A canvas carries its default 300x300 attributes before it is
-              // laid out, so its box on the page has to have a size as well.
-              const canvas = c as HTMLCanvasElement;
-              const box = canvas.getBoundingClientRect();
-              return (
-                canvas.width > 10 &&
-                canvas.height > 10 &&
-                box.width > 10 &&
-                box.height > 10
-              );
-            })
+          page.evaluate(
+            (selector) =>
+              Array.from(document.querySelectorAll(selector)).some((c) => {
+                // A canvas carries its default 300x300 attributes before it is
+                // laid out, so its box on the page has to have a size as well.
+                const canvas = c as HTMLCanvasElement;
+                const box = canvas.getBoundingClientRect();
+                return (
+                  canvas.width > 10 &&
+                  canvas.height > 10 &&
+                  box.width > 10 &&
+                  box.height > 10
+                );
+              }),
+            VIEW_CANVASES
           ),
         {
           message:
@@ -184,8 +185,14 @@ export const createVolViewPage = (page: Page, scratch: Scratch) => {
       })
       .toBeGreaterThanOrEqual(1);
 
-  const getNotificationTitles = async () => {
+  /** Opens the message center once no toast covers its button. */
+  const openNotifications = async () => {
+    await expect(page.locator('.Vue-Toastification__toast')).toHaveCount(0);
     await notifications.click();
+  };
+
+  const getNotificationTitles = async () => {
+    await openNotifications();
     const titles = page.locator(
       '.message-center .v-expansion-panel-title .header > span'
     );
@@ -243,10 +250,7 @@ export const createVolViewPage = (page: Page, scratch: Scratch) => {
     return path.basename(filePath);
   };
 
-  const getVolumeRenderingSection = async () => {
-    const pwfEditor = page.locator('div.pwf-editor');
-    return (await pwfEditor.count()) ? pwfEditor : undefined;
-  };
+  const getVolumeRenderingSection = () => page.locator('div.pwf-editor');
 
   const getView3D = async () => {
     const view3D = page.locator(VIEW_3D);
@@ -401,6 +405,57 @@ export const createVolViewPage = (page: Page, scratch: Scratch) => {
     await waitForSliceDecrease(initialSlice);
   };
 
+  /** Every view has a sized canvas and none is still loading its image. */
+  const waitForViewsLoaded = () =>
+    expect
+      .poll(
+        () =>
+          page.evaluate((selector) => {
+            const canvases = Array.from(
+              document.querySelectorAll<HTMLCanvasElement>(selector)
+            );
+            return (
+              canvases.length > 0 &&
+              canvases.every(
+                ({ width, height }) => width > 10 && height > 10
+              ) &&
+              !document.querySelector('.loading-indicator')
+            );
+          }, VIEW_CANVASES),
+        { message: 'Expected every view to finish loading' }
+      )
+      .toBe(true);
+
+  const volumeCards = page.locator('.volume-card');
+
+  /** Waits for the volume cards' "[N]" slice counts, ascending, to be `expected`. */
+  const waitForVolumeCardSliceCounts = (expected: number[]) =>
+    expect
+      .poll(
+        async () =>
+          (await volumeCards.allInnerTexts())
+            .map((label) => Number(label.match(/\[(\d+)\]/)?.[1]))
+            .filter(Number.isFinite)
+            .sort((a, b) => a - b),
+        {
+          message: `expected volume cards holding ${expected.join(', ')} slices`,
+        }
+      )
+      .toEqual(expected);
+
+  /** Deletes the volume whose card label carries `[sliceCount]`. */
+  const deleteVolumeCard = async (sliceCount: number) => {
+    await volumeCards
+      .filter({ hasText: `[${sliceCount}]` })
+      .locator('button[data-testid="dataset-menu-button"]')
+      .click();
+    await page
+      .locator('.v-overlay-container .v-list-item', {
+        hasText: exactText('Delete'),
+      })
+      .click();
+  };
+
   const waitForLoadingIndicator = (view: Locator) =>
     expect
       .poll(
@@ -421,22 +476,20 @@ export const createVolViewPage = (page: Page, scratch: Scratch) => {
     open,
     hideModulePanel,
     samplesList,
-    prostateSample,
     downloadProstateSample: () => prostateSample.click(),
-    views: page.locator('div[data-testid~="vtk-view"] canvas'),
+    views: page.locator(VIEW_CANVASES),
     views2D,
     layoutButton,
     waitForViews,
     notifications,
     getNotificationsCount,
     waitForNotification,
+    openNotifications,
     getNotificationTitles,
     selectTool,
     activateRectangle: () => selectTool('mdi-vector-square'),
     activatePaint: () => selectTool('mdi-brush'),
     processModeButton,
-    processTypeSelector,
-    fillHolesProcessOption,
     fillHolesWholeVolumeButton: page.locator('button', {
       hasText: containsText('All slices'),
     }),
@@ -458,13 +511,10 @@ export const createVolViewPage = (page: Page, scratch: Scratch) => {
     runFillHoles,
     selectFillHolesProcess,
     viewTwoContainer: page.locator('div[data-testid~="two-view-container"]'),
-    saveButton,
     annotationsModuleTab: page.locator(
       'button[data-testid="module-tab-Annotations"]'
     ),
     activeDialog,
-    saveSessionFilenameInput,
-    saveSessionConfirmButton,
     saveSegmentsButtons,
     segmentList: page.locator('[data-testid="segment-list"]'),
     saveSegmentsFilenameInput: activeDialog.locator('#filename'),
@@ -501,9 +551,12 @@ export const createVolViewPage = (page: Page, scratch: Scratch) => {
     selectLayoutOption,
     focusFirst2DView,
     getFirst2DSlice,
-    waitForSliceDecrease,
     advanceSliceAndWait,
     waitForLoadingIndicator,
+    waitForViewsLoaded,
+    volumeCards,
+    waitForVolumeCardSliceCounts,
+    deleteVolumeCard,
   };
 };
 

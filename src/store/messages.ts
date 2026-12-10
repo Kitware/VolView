@@ -1,6 +1,8 @@
 import { defineStore } from 'pinia';
 import { removeFromArray } from '../utils';
-import { generateBugReport } from '../utils/bugReport';
+import { errorText, generateBugReport } from '../utils/bugReport';
+
+const detailsOf = (error?: Error) => error && errorText(error);
 
 export enum MessageType {
   Error,
@@ -74,7 +76,7 @@ export const useMessageStore = defineStore('message', {
           bugReport: describeBug(opts?.error),
         },
         {
-          details: opts?.details ?? opts?.error?.stack,
+          details: opts?.details ?? detailsOf(opts?.error),
           persist: opts?.persist ?? false,
         }
       );
@@ -158,4 +160,8 @@ export const useMessageStore = defineStore('message', {
 export const surfaceWarning = (title: string, message: string) => {
   console.warn(message);
   useMessageStore().addWarning(title, message);
+};
+
+export const reportError = (title: string, options: ErrorOptions) => {
+  useMessageStore().addError(title, options);
 };

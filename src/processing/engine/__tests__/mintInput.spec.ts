@@ -1,7 +1,6 @@
 import { describe, it, expect } from 'vitest';
 
 import type { DataSource } from '@/src/io/import/dataSource';
-import { FILE_EXT_TO_MIME } from '@/src/io/mimeTypes';
 import {
   collectProvenanceUris,
   deriveFormat,
@@ -21,31 +20,29 @@ const uriSource = (uri: string): DataSource => ({
   name: uri.split('/').pop() ?? uri,
 });
 
-// `chunk` is never read by the mint, so a placeholder is cast in.
-const dicomChunk = (uri: string): DataSource =>
+// `instance` is never read by the mint, so a placeholder is cast in.
+const dicomInstance = (parent: DataSource): DataSource =>
   ({
-    type: 'chunk',
-    chunk: undefined,
-    mime: FILE_EXT_TO_MIME.dcm,
-    parent: uriSource(uri),
+    type: 'dicom',
+    instance: undefined,
+    parent,
   }) as unknown as DataSource;
 
 const dicomVolume = (uris: string[]): DataSource => ({
   type: 'collection',
-  sources: uris.map(dicomChunk),
+  sources: uris.map((uri) => dicomInstance(uriSource(uri))),
 });
-
-const localChunk = (): DataSource =>
-  ({
-    type: 'chunk',
-    chunk: undefined,
-    mime: FILE_EXT_TO_MIME.dcm,
-    parent: { type: 'file', file: new File([], 'local.dcm'), fileType: '' },
-  }) as unknown as DataSource;
 
 const mixedProvenanceVolume = (uris: string[]): DataSource => ({
   type: 'collection',
-  sources: [...uris.map(dicomChunk), localChunk()],
+  sources: [
+    ...uris.map((uri) => dicomInstance(uriSource(uri))),
+    dicomInstance({
+      type: 'file',
+      file: new File([], 'local.dcm'),
+      fileType: '',
+    }),
+  ],
 });
 
 const remoteFile = (uri: string, filename: string): DataSource => ({

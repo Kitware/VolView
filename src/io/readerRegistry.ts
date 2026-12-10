@@ -7,7 +7,7 @@ export type ReaderResult = {
   // them (see parseSegNrrdMetadata).
   headerMetadata?: Map<string, string>;
 };
-export type ReaderType = (file: File) => ReaderResult | Promise<ReaderResult>;
+type ReaderType = (file: File) => ReaderResult | Promise<ReaderResult>;
 export type FileReaderMap = Map<string, ReaderType>;
 
 /**

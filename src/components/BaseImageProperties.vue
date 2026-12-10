@@ -8,7 +8,10 @@ import { useViewStore } from '@/src/store/views';
 import {
   sharesSourceWindowing,
   useWindowingStore,
+  windowingUnavailableReason,
+  windowRange,
 } from '@/src/store/view-configs/windowing';
+import { isValidDisplayRange } from '@/src/utils/isValidDisplayRange';
 import '@/src/vtk/ColorMaps';
 import ImageDisplayControls from './ImageDisplayControls.vue';
 import { resolveBaseColorPreset } from '@/src/vtk/LayerColorPresets';
@@ -98,11 +101,7 @@ function setPreset(value: string) {
   );
 }
 
-const mappingRange = computed(() => {
-  const width = windowing.value?.width ?? 1;
-  const level = windowing.value?.level ?? 0.5;
-  return [level - width / 2, level + width / 2] as const;
-});
+const mappingRange = computed(() => windowRange(windowing.value));
 
 const imageRange = computed(() => {
   if (displayView.value)
@@ -111,13 +110,13 @@ const imageRange = computed(() => {
   return [range[0], range[1]] as const;
 });
 
+// Color presets only apply to single-component images, so the panel asks more
+// of an image than windowing alone does.
 const unavailableReason = computed(() => {
-  if (!imageData.value || !scalars.value)
-    return 'The image must finish loading first.';
-  if (isCineImage(props.imageId))
-    return 'Cine images already contain display-encoded pixels.';
-  if (scalars.value.getNumberOfComponents() !== 1)
-    return 'Window/level editing requires a single-component image.';
+  const windowingReason = windowingUnavailableReason(props.imageId);
+  if (windowingReason) return windowingReason;
+  if (scalars.value?.getNumberOfComponents() !== 1)
+    return 'Color map, range, and contrast require a single-component image.';
   if (!displayView.value)
     return 'Open a slice or En face view showing this image to adjust window/level.';
   if (displayView.value.type === 'EnFace')
@@ -132,10 +131,8 @@ function setRange([min, max]: [number, number]) {
   if (
     unavailableReason.value ||
     !view ||
-    ![min, max, width, level].every(Number.isFinite) ||
-    width <= 0 ||
-    ![level - width / 2, level + width / 2].every(Number.isFinite) ||
-    level - width / 2 >= level + width / 2
+    !isValidDisplayRange([min, max]) ||
+    !isValidDisplayRange(windowRange({ width, level }))
   )
     return;
   windowingStore.updateConfig(view.id, props.imageId, { width, level }, true);

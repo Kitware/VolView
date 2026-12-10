@@ -51,6 +51,8 @@ const FileSource = z.object({
   type: z.literal('file'),
   fileId: z.number(),
   fileType: z.string(),
+  // Milliseconds since the epoch; a ZIP entry keeps file times only to 2 s.
+  lastModified: z.number().optional(),
   parent: z.number().optional(),
 });
 
@@ -86,9 +88,25 @@ const DataSource = z.union([
 
 export type DataSourceType = z.infer<typeof DataSource>;
 
+// Where an image's voxels were when the session was saved: `direction` holds
+// the three index axis vectors in turn. Sessions before 9.1.0 record none.
+export const ImageGrid = z.object({
+  dimensions: z.number().int().positive().array().length(3),
+  origin: z.number().array().length(3),
+  spacing: z
+    .number()
+    .refine((value) => value !== 0)
+    .array()
+    .length(3),
+  direction: z.number().array().length(9),
+});
+
 const Dataset = z.object({
   id: z.string(),
   dataSourceId: z.number(),
+  // A grid that cannot be read is dropped, not fatal: that image restores
+  // unchecked, as in a session saved before 9.1.0.
+  grid: ImageGrid.optional().catch(undefined),
 });
 
 const baseRemoteFileSchema = z.object({
@@ -544,7 +562,7 @@ export type Manifest = z.infer<typeof ManifestSchema>;
 // uri source stands in for one, keyed by its stringified source id.
 export const manifestDatasets = (
   manifest: Partial<Pick<Manifest, 'datasets' | 'dataSources'>>
-) =>
+): z.infer<typeof Dataset>[] =>
   manifest.datasets ??
   (manifest.dataSources ?? [])
     .filter((ds) => ds.type === 'uri')

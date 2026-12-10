@@ -6,6 +6,7 @@ import type { TypedArray, Vector2, Vector3 } from '@kitware/vtk.js/types';
 import { useImageCacheStore } from '@/src/store/image-cache';
 import { useMessageStore } from '@/src/store/messages';
 import { useSegmentationStore } from '@/src/segmentation/store';
+import { labelmapUnavailableReason } from '@/src/segmentation/availability';
 import { SEGMENT_VALUE } from '@/src/segmentation/masks/labelValue';
 import type { Maybe } from '@/src/types';
 import type { LPSAxis } from '@/src/types/lps';
@@ -25,10 +26,13 @@ import {
 export const rasterizeTargetDisabledReason = (
   imageId: string,
   segmentId: Maybe<string>
-) =>
-  useSegmentationStore().editTargetLocked(imageId, segmentId)
+) => {
+  const labelmapReason = labelmapUnavailableReason(imageId);
+  if (labelmapReason) return labelmapReason;
+  return useSegmentationStore().editTargetLocked(imageId, segmentId)
     ? 'Unlock this segment to rasterize into it'
     : '';
+};
 
 /**
  * The labelmap a polygon rasterizes into, absent when the segment it lands in
@@ -118,7 +122,8 @@ function polygonBounds(
  * segments under the aimed rule of `voxelClaim`. World points, parent slice
  * index. Resolving the edit target cancels any competing preview before
  * storage changes. A mask the fill leaves holding nothing, its own or a
- * neighbor's, is deleted. Returns the segment the fill landed in.
+ * neighbor's, is deleted. Returns the segment the fill landed in. A clip holds
+ * no mask, so a polygon on one is refused before anything is resolved.
  */
 export function rasterizePolygon({
   imageId,
@@ -133,6 +138,7 @@ export function rasterizePolygon({
   slice: number;
   viewAxis: LPSAxis;
 }) {
+  if (labelmapUnavailableReason(imageId)) return { segmentId };
   const segmentationStore = useSegmentationStore();
   const imageCache = useImageCacheStore();
   const parent = imageCache.getVtkImageData(imageId);

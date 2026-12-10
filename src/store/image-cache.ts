@@ -4,7 +4,7 @@ import {
   ProgressiveImageStatus,
 } from '@/src/core/progressiveImage';
 import { useIdStore } from '@/src/store/id';
-import { useMessageStore } from '@/src/store/messages';
+import { reportError as addError } from '@/src/store/messages';
 import { Maybe } from '@/src/types';
 import { ImageMetadata } from '@/src/types/image';
 import vtkImageData from '@kitware/vtk.js/Common/DataModel/ImageData';
@@ -49,20 +49,28 @@ export const useImageCacheStore = defineStore('image-cache', () => {
     return imageById[id]?.getImageMetadata() ?? null;
   }
 
-  function registerListeners(id: string) {
+  function registerListeners(id: string, reportError: typeof addError) {
     const data = imageById[id];
     const onStatus = (status: ProgressiveImageStatus) => {
       imageStatus[id] = status;
     };
     const onLoading = (loading: boolean) => {
+      if (loading && !imageLoading[id]) delete imageErrors[id];
       imageLoading[id] = loading;
     };
+    // One notice per load: a failed series reports every slice it lost.
+    // Outside a load (a clip decoding frames on demand), each distinct
+    // failure gets its own notice.
     const onError = (error: Error) => {
       imageErrors[id] ??= [];
-      imageErrors[id].push(error);
-
-      const messageStore = useMessageStore();
-      messageStore.addError('Error loading DICOM data', { error });
+      // Read back through the store so the push goes through the proxy.
+      const errors = imageErrors[id];
+      const first =
+        errors.length === 0 ||
+        (!imageLoading[id] &&
+          !errors.some(({ message }) => message === error.message));
+      errors.push(error);
+      if (first) reportError(`Error loading ${data.getName()}`, { error });
     };
 
     imageListenerCleanup[id] = () => {
@@ -87,23 +95,52 @@ export const useImageCacheStore = defineStore('image-cache', () => {
    * If an ID is provided and the ID already exists,
    * the image is assumed to be the same.
    * @param data
-   * @param options
+   * @param options `reportError` tells the user a load failed; the message store by default.
    * @returns
    */
   function addProgressiveImage(
     data: ProgressiveImage,
-    options: { id?: string } = {}
+    options: { id?: string; reportError?: typeof addError } = {}
   ): string {
     const id = options.id ?? idStore.nextId();
     if (id in imageById) return id;
 
+    imageIds.value.push(id);
+    seat(id, data, options.reportError);
+    return id;
+  }
+
+  /** Puts `data` under `id`, follows its status, and starts its load. */
+  function seat(
+    id: string,
+    data: ProgressiveImage,
+    reportError: typeof addError = addError
+  ) {
     imageById[id] = markRaw(data);
     imageStatus[id] = data.getStatus();
     imageLoading[id] = data.isLoading();
-    imageIds.value.push(id);
-
-    registerListeners(id);
+    registerListeners(id, reportError);
     data.startLoad();
+  }
+
+  /**
+   * Shows `data` under `id`, in place of the image there of another kind.
+   * What refers to the ID stays; the image it replaces is disposed once Vue's
+   * consumers let go of it.
+   */
+  function replaceProgressiveImage(
+    data: ProgressiveImage,
+    options: { id: string; reportError?: typeof addError }
+  ): string {
+    const { id } = options;
+    const previous = imageById[id];
+    if (!previous) return addProgressiveImage(data, options);
+    if (previous === data) return id;
+
+    unregisterListeners(id);
+    delete imageErrors[id];
+    void nextTick(() => previous.dispose());
+    seat(id, data, options.reportError);
     return id;
   }
 
@@ -162,6 +199,7 @@ export const useImageCacheStore = defineStore('image-cache', () => {
     getImageMetadata,
     onImageDeleted,
     addProgressiveImage,
+    replaceProgressiveImage,
     addVTKImageData,
     updateVTKImageData,
     removeImage,

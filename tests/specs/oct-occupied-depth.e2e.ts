@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import JSZip from 'jszip';
 import type { Page } from '@playwright/test';
-import { test, expect, registerOctTestHooks } from '../fixtures';
+import { test, expect, useReferenceLines } from '../fixtures';
 import { createNrrdVolume, createVtiVolume } from '../fixtures/oct/volumes';
 import { stageGenericOCT } from './octTestUtils';
 import type { SegmentationUtils } from './segmentationTestUtils';
@@ -113,7 +113,7 @@ async function stageDepthScene(utils: Utils) {
 }
 
 test.describe('Retinal OCT occupied-depth', () => {
-  registerOctTestHooks();
+  useReferenceLines();
   test('highlights physical thickness per segment and restores each threshold and the slab', async ({
     page,
     volview,
