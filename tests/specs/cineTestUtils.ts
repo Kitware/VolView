@@ -8,6 +8,42 @@ import { createUtils } from './utils';
 export const CINE_VIEW_SELECTOR = 'div[data-testid="vtk-view vtk-cine-view"]';
 export const FRAME_LABEL_SELECTOR = '.view-annotations .frame-label';
 
+/** The red, green and blue of the cine view's center pixel. */
+export const centerPixel = (page: Page) =>
+  page
+    .locator(`${CINE_VIEW_SELECTOR} canvas`)
+    .first()
+    .evaluate((element) => {
+      const source = element as HTMLCanvasElement;
+      const pixel = document.createElement('canvas');
+      pixel.width = 1;
+      pixel.height = 1;
+      const context = pixel.getContext('2d')!;
+      const x = Math.floor(source.width / 2);
+      const y = Math.floor(source.height / 2);
+      context.drawImage(source, x, y, 1, 1, 0, 0, 1, 1);
+      return Array.from(context.getImageData(0, 0, 1, 1).data.subarray(0, 3));
+    });
+
+/** How far a shown channel may stray from the expected one. */
+const TOLERANCE = 6;
+
+/** Waits until the cine view's center pixel shows `rgb`, within tolerance. */
+export const expectCenterPixel = (
+  page: Page,
+  rgb: readonly number[],
+  message?: string
+) =>
+  expect
+    .poll(
+      async () =>
+        (await centerPixel(page)).every(
+          (value, channel) => Math.abs(value - rgb[channel]) <= TOLERANCE
+        ),
+      { message }
+    )
+    .toBe(true);
+
 export const createCineUtils = (page: Page, scratch: Scratch) => {
   const annotation = createAnnotationUtils(page, scratch);
   const volview = createVolViewPage(page, scratch);

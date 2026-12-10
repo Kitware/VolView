@@ -1,13 +1,12 @@
 import type { Page } from '@playwright/test';
 import { test, expect } from '../fixtures';
-import { CINE_VIEW_SELECTOR } from './cineTestUtils';
+import { expectCenterPixel } from './cineTestUtils';
 import { buildSyntheticCineDicom, newUid } from './syntheticDicom';
 
 const SIZE = 16;
 const RED = [255, 0, 0];
 // The JFIF YCbCr components an encoder stores for pure red.
 const STORED_RED = [76, 85, 255];
-const TOLERANCE = 6;
 
 // Adobe APP14 with transform 1: the components are YCbCr.
 // prettier-ignore
@@ -42,22 +41,6 @@ async function encodeRedJpeg(
   ]);
 }
 
-const centerPixel = (page: Page) =>
-  page
-    .locator(`${CINE_VIEW_SELECTOR} canvas`)
-    .first()
-    .evaluate((element) => {
-      const source = element as HTMLCanvasElement;
-      const pixel = document.createElement('canvas');
-      pixel.width = 1;
-      pixel.height = 1;
-      const context = pixel.getContext('2d')!;
-      const x = Math.floor(source.width / 2);
-      const y = Math.floor(source.height / 2);
-      context.drawImage(source, x, y, 1, 1, 0, 0, 1, 1);
-      return Array.from(context.getImageData(0, 0, 1, 1).data.subarray(0, 3));
-    });
-
 const CASES = [
   {
     title: 'shows the stored components when no marker names a color space',
@@ -65,9 +48,9 @@ const CASES = [
     expected: STORED_RED,
   },
   {
-    title: 'shows the stored components despite a JFIF marker',
+    title: 'converts components a JFIF marker declares YCbCr',
     header: (jfif: Uint8Array) => jfif,
-    expected: STORED_RED,
+    expected: RED,
   },
   {
     title: 'converts components an Adobe marker declares YCbCr',
@@ -98,13 +81,7 @@ test.describe('Cine RGB JPEG frames', () => {
       );
       await volview.waitForViews();
 
-      await expect
-        .poll(async () =>
-          (await centerPixel(page)).every(
-            (value, channel) => Math.abs(value - expected[channel]) <= TOLERANCE
-          )
-        )
-        .toBe(true);
+      await expectCenterPixel(page, expected);
     });
   });
 });

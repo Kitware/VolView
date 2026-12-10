@@ -262,7 +262,7 @@ test.describe('Polygon rasterize target', () => {
 
     await expectDisabledRasterizeReason(
       helpers,
-      'Rasterization is not supported for cine images'
+      'A clip cannot hold a painted segmentation'
     );
   });
 });

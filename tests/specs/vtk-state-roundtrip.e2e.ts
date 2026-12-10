@@ -1,9 +1,9 @@
 import { writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
-import { inflateSync } from 'node:zlib';
 import { projectRoot } from '../e2eTestUtils';
 import { test, expect } from '../fixtures';
+import { inflateArray } from './session-from-main-files';
 
 const { build } = await import(createRequire(import.meta.url).resolve('vite'));
 
@@ -28,19 +28,7 @@ const source = `<VTKFile type="ImageData" version="0.1" byte_order="LittleEndian
 </VTKFile>`;
 
 function floatValues(encoded: string) {
-  const blocks = Buffer.from(encoded.slice(0, 8), 'base64').readUInt32LE(0);
-  const headerLength = 4 * Math.ceil(((3 + blocks) * 4) / 3);
-  const header = Buffer.from(encoded.slice(0, headerLength), 'base64');
-  const compressed = Buffer.from(encoded.slice(headerLength), 'base64');
-  let offset = 0;
-  const data = Buffer.concat(
-    Array.from({ length: blocks }, (_, index) => {
-      const length = header.readUInt32LE((3 + index) * 4);
-      const block = inflateSync(compressed.subarray(offset, offset + length));
-      offset += length;
-      return block;
-    })
-  );
+  const data = inflateArray(encoded, 4);
   return Array.from({ length: data.length / 4 }, (_, index) =>
     data.readFloatLE(index * 4)
   );
