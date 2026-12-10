@@ -327,7 +327,8 @@ describe('planVolumeAllocation', () => {
     planned(
       [1, 2].map((number) => ({
         [Tags.SOPInstanceUID]: `1.2.3.${number}`,
-        [Tags.ImageOrientationPatient]: '',
+        // Oriented but unpositioned: with neither, each image stands alone.
+        [Tags.ImageOrientationPatient]: '1\\0\\0\\0\\1\\0',
         [Tags.ImagePositionPatient]: '',
         [Tags.InstanceNumber]: String(number),
         ...declared,

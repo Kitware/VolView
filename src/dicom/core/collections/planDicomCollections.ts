@@ -409,8 +409,14 @@ const orderMembers = (members: InstanceFacts[], positionOf: PositionOf) => {
   return [...members];
 };
 
+// An image with neither a position nor an orientation, such as a radiograph,
+// has no place in space, so no set of them can be shown to sample a volume.
+const unplaced = (instance: InstanceFacts) =>
+  instance.position === undefined && instance.orientation === undefined;
+
 const standsAlone = (instance: InstanceFacts) =>
   Number(instance.numberOfFrames) > 1 ||
+  unplaced(instance) ||
   instance.concatenationUid !== undefined ||
   instance.segmentation === true;
 
