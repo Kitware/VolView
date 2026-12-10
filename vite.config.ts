@@ -131,6 +131,9 @@ function woff2IconFont(): Plugin {
 
 export default defineConfig({
   base: './',
+  // Workers are module workers, and as ES modules they can load a chunk on
+  // demand, as the codec worker does for its 12 bit JPEG build.
+  worker: { format: 'es' },
   build: {
     outDir: distDir,
     // An inlined font is downloaded with the render blocking stylesheet. As a
@@ -145,6 +148,10 @@ export default defineConfig({
           }
           if (id.includes('vtk.js')) {
             return 'vtk.js';
+          }
+          // dcmjs parses headers in workers; the page loads it only on demand.
+          if (id.includes('/node_modules/dcmjs/')) {
+            return 'dcmjs';
           }
           if (id.includes('node_modules')) {
             return 'vendor';
@@ -230,10 +237,11 @@ export default defineConfig({
           ),
           dest: 'itk/image-io',
         },
+        // DICOM SEG is the one use of @itk-wasm/dicom (src/io/dicom.ts).
         {
           src: resolvePath(
             resolveNodeModulePath('@itk-wasm/dicom'),
-            'dist/pipelines/*{.wasm,.js,.zst}'
+            'dist/pipelines/read-overlapping-segmentation{.js,.wasm.zst}'
           ),
           dest: 'itk/pipelines',
         },
@@ -249,16 +257,14 @@ export default defineConfig({
         {
           src: resolvePath(
             rootDir,
-            'src/io/itk-dicom/emscripten-build/**/dicom*'
+            'src/io/resample/emscripten-build/**/resample*'
           ),
           dest: 'itk/pipelines',
         },
         {
-          src: resolvePath(
-            rootDir,
-            'src/io/resample/emscripten-build/**/resample*'
-          ),
-          dest: 'itk/pipelines',
+          src: resolvePath(rootDir, 'src/dicom/THIRD_PARTY_NOTICES.txt'),
+          dest: 'assets',
+          rename: 'dicom-third-party-notices.txt',
         },
       ],
     }),

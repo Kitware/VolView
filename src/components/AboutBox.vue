@@ -75,7 +75,7 @@
       >
         <span>itk-wasm</span>
       </a>
-      for DICOM I/O and image processing, and
+      for image I/O and processing, and
       <a
         rel="noopener noreferrer"
         target="_blank"
@@ -83,7 +83,16 @@
       >
         <span>vtk.js</span>
       </a>
-      for in-browser scientific visualization.
+      for in-browser scientific visualization. DICOM images are decoded with
+      CharLS, OpenJPEG, OpenJPH, libjpeg-turbo and other open-source libraries;
+      see their
+      <a
+        rel="noopener noreferrer"
+        target="_blank"
+        href="./assets/dicom-third-party-notices.txt"
+        >third-party notices</a
+      >. This software is based in part on the work of the Independent JPEG
+      Group.
       <br />
       <br />
       Want help customizing VolView or creating a new web-based visualization

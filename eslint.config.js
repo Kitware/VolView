@@ -136,10 +136,30 @@ const featureBoundaries = (features) => {
   ];
 };
 
+// DICOM core and vtk boundaries. ESLint matches specifiers, not resolved
+// paths. Core and vtk files sit at most one directory deep, so climbing two
+// levels always leaves them.
+const dicomBoundary = (dir, regex, message) => ({
+  files: [`src/dicom/${dir}/**/*.{js,ts}`],
+  ignores: ['**/__tests__/**'],
+  rules: {
+    'no-restricted-imports': ['error', { patterns: [{ regex, message }] }],
+    // `no-restricted-imports` does not see import() expressions. An esquery
+    // regex ends at its first '/', so slashes are spelled \x2F. This replaces
+    // the src-wide computed() warning here, where Vue cannot be imported.
+    'no-restricted-syntax': [
+      'error',
+      {
+        selector: `ImportExpression[source.value=/${regex.replaceAll('/', '\\x2F')}/]`,
+        message,
+      },
+    ],
+  },
+});
+
 export default tseslint.config(
   {
     ignores: [
-      'src/io/itk-dicom/emscripten-build/**',
       'src/io/resample/emscripten-build/**',
       '**/*.d.ts',
       'dist/**',
@@ -281,7 +301,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ['src/vtk/**/*.{js,ts}'],
+    files: ['src/vtk/**/*.{js,ts}', 'src/dicom/vtk/**/*.{js,ts}'],
     rules: {
       'no-param-reassign': [
         'error',
@@ -301,7 +321,12 @@ export default tseslint.config(
     {
       dir: 'enface',
       publicSurface: false,
-      pure: ['src/enface/thickness.ts', 'src/enface/sliceGeometry.ts'],
+      pure: [
+        'src/enface/thickness.ts',
+        'src/enface/sliceGeometry.ts',
+        'src/enface/octMetadata.ts',
+        'src/enface/seriesGeometry.ts',
+      ],
     },
     {
       dir: 'segmentation',
@@ -374,7 +399,7 @@ export default tseslint.config(
   {
     files: ['src/**/*.{js,ts,vue}'],
     ignores: [
-      'src/**/__tests__/**',
+      '**/__tests__/**',
       'src/**/*.{spec,test}.{js,ts}',
       'src/**/*.d.ts',
       '**/emscripten-build/**',
@@ -389,5 +414,15 @@ export default tseslint.config(
       ],
     },
   },
+  dicomBoundary(
+    'core',
+    '^(@/|@src/|vue(?:/|$)|pinia(?:/|$)|@vueuse/|@kitware/vtk\\.js(?:/|$)|itk-wasm(?:/|$)|@itk-wasm/|(\\.\\./){2}|\\.\\./vtk(?:/|$))',
+    'DICOM core cannot depend on application code, UI frameworks, vtk.js, itk-wasm or the DICOM vtk directory.'
+  ),
+  dicomBoundary(
+    'vtk',
+    '^(@/|@src/|vue(?:/|$)|pinia(?:/|$)|@vueuse/|itk-wasm(?:/|$)|@itk-wasm/|(\\.\\./){2})',
+    'DICOM vtk cannot depend on application code, application state, UI frameworks or itk-wasm.'
+  ),
   eslintConfigPrettier
 );
