@@ -12,7 +12,6 @@ beforeEach(() => setActivePinia(createPinia()));
 describe('untilLoaded', () => {
   it('keeps waiting while an incomplete image has not started loading', async () => {
     const image = new LoadedVtkImage(vtkImageData.newInstance(), 'pending');
-    image.loaded.value = false;
     image.status.value = 'incomplete';
     useImageCacheStore().addProgressiveImage(image, { id: 'pending' });
     let settled = false;

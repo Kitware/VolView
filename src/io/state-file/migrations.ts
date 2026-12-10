@@ -171,14 +171,10 @@ const migrate610To620 = (inputManifest: any) => {
   return manifest;
 };
 
-// 6.3.0 -> 6.4.0 adds the optional `source` provenance tag to segment-group
-// metadata and to annotation tools (rulers, rectangles, polygons). The field is
-// additive-optional, so an older manifest that lacks it still validates — the
-// bump only stamps the version (no data transform). No 6.2.0 -> 6.3.0 step
-// exists: a 6.2 manifest validates unmodified.
-const migrate630To640 = (inputManifest: any) => ({
+// For additive-optional schema bumps that need no data transform.
+const stampVersion = (version: string) => (inputManifest: any) => ({
   ...inputManifest,
-  version: '6.4.0',
+  version,
 });
 
 // Descriptor values in `order`, then any byValue entry `order` forgot.
@@ -708,11 +704,17 @@ export const migrateManifest = (manifestString: string) => {
     migrateOrPass(['5.0.1'], migrate501To600),
     migrateOrPass(['6.0.0'], migrate600To610),
     migrateOrPass(['6.1.0', '6.1.1'], migrate610To620),
-    migrateOrPass(['6.3.0'], migrate630To640),
+    // 6.3.0 -> 6.4.0 adds the optional `source` provenance tag to segment-group
+    // metadata and to annotation tools (rulers, rectangles, polygons). An older
+    // manifest that lacks it still validates.
+    migrateOrPass(['6.3.0'], stampVersion('6.4.0')),
     // No 6.2.0 -> 6.3.0 step exists, so a 6.2 manifest arrives here directly.
     migrateOrPass(['6.2.0', '6.4.0'], migrate640To700),
     migrateOrPass(['7.0.0'], (legacy) => migrate700To800(legacy, migration)),
-    migrateOrPass(['8.0.0'], migrate800To900)
+    migrateOrPass(['8.0.0'], migrate800To900),
+    // 9.0.0 -> 9.1.0 adds the optional `grid` each dataset was saved on. A
+    // session without grids restores unchecked, as it did before.
+    migrateOrPass(['9.0.0'], stampVersion('9.1.0'))
   );
   return { manifest, migration };
 };

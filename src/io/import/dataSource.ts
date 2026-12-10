@@ -1,5 +1,6 @@
-import { Chunk } from '@/src/core/streaming/chunk';
-import { Fetcher } from '@/src/core/streaming/types';
+import type { Instance } from '@/src/dicom/core/instance/readInstance';
+import { instanceIdentity } from '@/src/dicom/core/collections/instanceRegistry';
+import type { Fetcher } from '@/src/core/streaming/types';
 import { Maybe } from '@/src/types';
 
 /**
@@ -23,12 +24,13 @@ export type FileSource = {
 };
 
 /**
- * Represents an archive member. The parent should exist and be a FileSource.
+ * Represents an archive member. The parent is the archive: a file, a uri, or
+ * a member of an enclosing archive.
  */
 export type ArchiveSource = {
   type: 'archive';
   path: string;
-  parent: FileSource;
+  parent: DataSource;
 };
 
 /**
@@ -43,12 +45,11 @@ export type CollectionSource = {
 };
 
 /**
- * Represents a data chunk for further processing and import.
+ * A DICOM instance whose header was read, waiting to be planned into volumes.
  */
-export type ChunkSource = {
-  type: 'chunk';
-  chunk: Chunk;
-  mime: string;
+export type DicomInstanceSource = {
+  type: 'dicom';
+  instance: Instance;
 };
 
 /**
@@ -56,6 +57,8 @@ export type ChunkSource = {
  */
 export type StateFileLeaf = {
   stateID: string;
+  /** The dataset was saved as one volume, which its members restore as again. */
+  savedVolume?: true;
 };
 
 /**
@@ -76,7 +79,13 @@ export const leafStateId = (dataSourceId: number): string =>
 export type DataSource = {
   parent?: DataSource;
   stateFileLeaf?: StateFileLeaf;
-} & (FileSource | UriSource | ArchiveSource | ChunkSource | CollectionSource);
+} & (
+  | FileSource
+  | UriSource
+  | ArchiveSource
+  | DicomInstanceSource
+  | CollectionSource
+);
 
 /**
  * Every state-file leaf a data source covers, provenance-first.
@@ -100,6 +109,38 @@ export function findStateFileLeaves(dataSource: DataSource): StateFileLeaf[] {
     return dataSource.sources.flatMap(findStateFileLeaves);
   }
   return [];
+}
+
+/**
+ * What makes two data sources the same: a DICOM instance's identity, else the
+ * URI, archive member or file the bytes were read from. A file is known by its
+ * path, name, size and modification time, which a saved session keeps.
+ * Undefined for a source that names none of these.
+ */
+export function sourceIdentity(dataSource: DataSource): string | undefined {
+  if (dataSource.type === 'dicom') {
+    const identity = instanceIdentity(dataSource.instance);
+    if (typeof identity === 'string') return `dicom:${identity}`;
+  }
+
+  if (dataSource.type === 'uri') return `uri:${dataSource.uri}`;
+  if (dataSource.type === 'archive') {
+    const parent = sourceIdentity(dataSource.parent);
+    return parent ? `archive:${parent}:${dataSource.path}` : undefined;
+  }
+  if (dataSource.type === 'file') {
+    if (dataSource.parent) return sourceIdentity(dataSource.parent);
+    const relativePath = dataSource.file.webkitRelativePath || '';
+    return [
+      'file',
+      relativePath,
+      dataSource.file.name,
+      dataSource.file.size,
+      dataSource.file.lastModified,
+    ].join(':');
+  }
+  if (dataSource.parent) return sourceIdentity(dataSource.parent);
+  return undefined;
 }
 
 /**

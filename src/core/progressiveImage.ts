@@ -1,4 +1,5 @@
 import { computed, effectScope, ref, Ref } from 'vue';
+import mitt from 'mitt';
 import vtkImageData from '@kitware/vtk.js/Common/DataModel/ImageData';
 import { ImageMetadata } from '@/src/types/image';
 import { onVTKEvent } from '@/src/composables/onVTKEvent';
@@ -28,10 +29,12 @@ export type ProgressiveImage = {
   getStatus(): ProgressiveImageStatus;
   isLoading(): boolean;
   isLoaded(): boolean;
-  // Returns a data-URI thumbnail, or null if this image has no thumbnail.
-  // The base implementation returns null so consumers can call this on any
+  // Returns a data-URI thumbnail, or undefined if this image has no thumbnail.
+  // The base implementation returns undefined so consumers can call this on any
   // ProgressiveImage without type-narrowing.
-  getThumbnail(): Promise<string | null>;
+  getThumbnail(): Promise<string | undefined>;
+  // Grows when a thumbnail returned earlier no longer shows the image.
+  thumbnailRevision: Readonly<Ref<number>>;
   addEventListener<T extends keyof ProgressiveImageEvents>(
     type: T,
     callback: (info: ProgressiveImageEvents[T]) => void
@@ -45,7 +48,7 @@ export type ProgressiveImage = {
   setName(name: string): void;
 
   loading: Ref<boolean>;
-  loaded: Ref<boolean>;
+  loaded: Readonly<Ref<boolean>>;
   status: Ref<ProgressiveImageStatus>;
   vtkImageData: Ref<vtkImageData>;
   imageMetadata: Ref<ImageMetadata>;
@@ -96,20 +99,26 @@ export function reactiveVtkImageMetadata(
   };
 }
 
-export abstract class BaseProgressiveImage implements ProgressiveImage {
+export abstract class BaseProgressiveImage<
+  Events extends ProgressiveImageEvents = ProgressiveImageEvents,
+> implements ProgressiveImage {
   public loading: Ref<boolean>;
-  public loaded: Ref<boolean>;
+  public readonly loaded: Readonly<Ref<boolean>>;
+  public readonly thumbnailRevision = ref(0);
   public status: Ref<ProgressiveImageStatus>;
   public vtkImageData: Ref<vtkImageData>;
   public imageMetadata: Ref<ImageMetadata>;
   public name: Ref<string>;
   public headerMetadata?: Map<string, string>;
+  protected readonly events = mitt<Events>();
   private cleanupListeners: () => void;
 
   constructor() {
     this.loading = ref(false);
-    this.loaded = ref(false);
     this.status = ref('incomplete');
+    this.loaded = computed(
+      () => !this.loading.value && this.status.value === 'complete'
+    );
     this.vtkImageData = ref(vtkImageData.newInstance());
     this.imageMetadata = ref(defaultImageMetadata());
     this.name = ref(NO_NAME);
@@ -155,33 +164,49 @@ export abstract class BaseProgressiveImage implements ProgressiveImage {
 
   dispose() {
     this.cleanupListeners();
+    this.events.all.clear();
   }
 
-  getThumbnail(): Promise<string | null> {
-    return Promise.resolve(null);
+  getThumbnail(): Promise<string | undefined> {
+    return Promise.resolve(undefined);
+  }
+
+  addEventListener<T extends keyof Events>(
+    type: T,
+    callback: (info: Events[T]) => void
+  ) {
+    this.events.on(type, callback);
+  }
+
+  removeEventListener<T extends keyof Events>(
+    type: T,
+    callback: (info: Events[T]) => void
+  ) {
+    this.events.off(type, callback);
+  }
+
+  protected setLoading(loading: boolean) {
+    if (this.loading.value === loading) return;
+    this.loading.value = loading;
+    this.events.emit('loading', loading);
+  }
+
+  protected setStatus(status: ProgressiveImageStatus) {
+    if (this.status.value === status) return;
+    this.status.value = status;
+    this.events.emit('status', status);
   }
 
   abstract startLoad(): void;
 
   abstract stopLoad(): void;
-
-  abstract addEventListener<T extends keyof ProgressiveImageEvents>(
-    type: T,
-    callback: (info: ProgressiveImageEvents[T]) => void
-  ): void;
-
-  abstract removeEventListener<T extends keyof ProgressiveImageEvents>(
-    type: T,
-    callback: (info: ProgressiveImageEvents[T]) => void
-  ): void;
 }
 
 export class LoadedVtkImage extends BaseProgressiveImage {
   constructor(data: vtkImageData, name: string) {
     super();
 
-    this.loaded.value = true;
-    this.status.value = 'complete';
+    this.setStatus('complete');
     this.vtkImageData.value = data;
     this.name.value = name;
   }
@@ -196,14 +221,6 @@ export class LoadedVtkImage extends BaseProgressiveImage {
   }
 
   stopLoad(): void {
-    // noop
-  }
-
-  addEventListener(): void {
-    // noop
-  }
-
-  removeEventListener(): void {
     // noop
   }
 }

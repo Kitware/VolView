@@ -1,7 +1,5 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import type { Locator } from '@playwright/test';
-import { test, expect, registerOctTestHooks } from '../fixtures';
+import { test, expect, useReferenceLines } from '../fixtures';
 import { waitForTransitions } from '../pageobjects/volview.page';
 import { CANVAS, MENU_PANEL, WINDOW_TOOL } from './octTestUtils';
 import { reference, SLICE_LINE } from './octInteractionTestUtils';
@@ -13,7 +11,7 @@ const boxOf = async (locator: Locator) => {
 };
 
 test.describe('Retinal OCT navigation', () => {
-  registerOctTestHooks();
+  useReferenceLines();
   test('restores a nondefault projection axis without resetting the saved slab', async ({
     page,
     volview,
@@ -131,7 +129,6 @@ test.describe('Retinal OCT navigation', () => {
   test('uses standard pan, zoom and windowing while following source B-scan navigation', async ({
     page,
     volview,
-    scratch,
     oct,
     octInteraction,
   }) => {
@@ -307,24 +304,9 @@ test.describe('Retinal OCT navigation', () => {
     await oct.expectHighlight(true);
     await octInteraction.expectSliceLine();
     await oct.expectControlsBesideSelector();
-    const captureDirectory = process.env.VOLVIEW_OCT_CAPTURE_DIR;
-    if (captureDirectory) {
-      fs.mkdirSync(captureDirectory, { recursive: true });
-      await expect(
-        page.locator('.Vue-Toastification__toast').first()
-      ).toBeHidden();
-      await page.screenshot({
-        path: path.join(captureDirectory, 'retina-en-face-thickness.png'),
-      });
-    }
     await page.keyboard.press('Escape');
     const savedWindow = await oct.getEnFaceWindow();
     const saved = await volview.saveSession();
-    if (captureDirectory)
-      fs.copyFileSync(
-        scratch.path(saved),
-        path.join(captureDirectory, 'oct-saved-session.volview.zip')
-      );
     await volview.open('?urls=[tmp/' + saved + ']');
     await volview.waitForViews();
     await expect(canvas).toBeVisible();

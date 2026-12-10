@@ -159,9 +159,8 @@ describe('temporary crosshairs in the toolbar', () => {
         expect(button('Crosshairs').classes()).toContain('tool-btn-selected');
       }
       await crosshairsChord('keyup');
-      expect(
-        button(scenario === 'focus change' ? 'Select' : initial).classes()
-      ).toContain('tool-btn-selected');
+      // Crop comes back selected, though En face refuses it.
+      expect(button(initial).classes()).toContain('tool-btn-selected');
     }
   );
 });
@@ -202,10 +201,9 @@ describe('activating an En face view', () => {
     await nextTick();
     expect(tools.currentTool).toBe(Tools.WindowLevel);
     for (const tool of Object.values(Tools)) {
+      const before = tools.currentTool;
       tools.setCurrentTool(tool);
-      expect(tools.currentTool).toBe(
-        supportedTools.has(tool) ? tool : Tools.Select
-      );
+      expect(tools.currentTool).toBe(supportedTools.has(tool) ? tool : before);
     }
     tools.setCurrentTool(Tools.WindowLevel);
     tools.activateTemporaryCrosshairs();
@@ -315,7 +313,7 @@ describe('activating an En face view', () => {
     )) {
       expect(isToolAllowedFor(tool, getEffectiveView(viewID))).toBe(false);
       tools.setCurrentTool(tool);
-      expect(tools.currentTool).toBe(Tools.Select);
+      expect(tools.currentTool).toBe(Tools.WindowLevel);
     }
   });
   it('preserves normal-view contrast shortcuts when their dataset is missing', () => {

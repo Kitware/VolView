@@ -9,6 +9,7 @@ import {
   seedVoxel,
   makeImage,
   manifestForImages,
+  restoreSegmentationFrom,
   serializeToStateFiles,
   store,
 } from '@/src/segmentation/__tests__/segmentMaskFixtures';
@@ -20,12 +21,26 @@ import {
 import { ManifestSchema } from '@/src/io/state-file/schema';
 import { migrateManifest } from '@/src/io/state-file/migrations';
 import { createStateFileRestorer } from '@/src/io/import/processors/restoreStateFile';
+import { restoreWithIO } from '@/src/io/import/__tests__/restoreProcessorFixtures';
+import type { MessageOptions } from '@/src/store/messages';
 
 // Every dropped mask must be named in the report surfaced by the caller.
 
 const buildScene = async () => {
   await seatSpecImage('img-1', 'CT A');
   return bindMasks('img-1', ['Liver', 'Tumor']);
+};
+
+/** Collects the details of every warning the restore raises. */
+const collectWarnings = () => {
+  const details: string[] = [];
+  const addWarning = (title: string, warning?: string | MessageOptions) => {
+    details.push(
+      typeof warning === 'string' ? warning : (warning?.details ?? '')
+    );
+    return title;
+  };
+  return { details, addWarning };
 };
 
 const restoreTampered = async (
@@ -137,20 +152,46 @@ describe('masks dropped during restore', () => {
         ],
       })
     );
-    const warnings: string[] = [];
-    await createStateFileRestorer({
-      addWarning: (title, options) => {
-        warnings.push(
-          typeof options === 'string' ? options : (options?.details ?? '')
-        );
-        return title;
-      },
-    })(ManifestSchema.parse(manifest), [], { 'img-1': 'new-1' }, { migration });
+    const { details, addWarning } = collectWarnings();
+    await createStateFileRestorer({ addWarning })(
+      ManifestSchema.parse(manifest),
+      [],
+      { 'img-1': 'new-1' },
+      { migration }
+    );
 
     expect(store().imageMasks('new-1')).toEqual([]);
-    expect(warnings).toEqual([
+    expect(details).toEqual([
       '- labelmap: Tumor (its segmentation does not list it)',
     ]);
+  });
+
+  it('names masks on a saved image that loaded elsewhere only through its image line', async () => {
+    await buildScene();
+    const io = inMemoryArtifactIO();
+    const { parsed, stateFiles } = await serializeToStateFiles(
+      manifestForImages(['img-1']),
+      io
+    );
+    setActivePinia(createPinia());
+    const { details, addWarning } = collectWarnings();
+    await createStateFileRestorer({
+      addWarning,
+      restoreSegmentation: restoreWithIO(io),
+    })(
+      ManifestSchema.parse(parsed),
+      stateFiles,
+      {},
+      {
+        loadedElsewhere: { 'img-1': 'loaded inside a larger volume' },
+      }
+    );
+
+    expect(details).toHaveLength(1);
+    expect(details[0]).toContain(
+      'the annotations, segmentations, layers and view settings saved on it were not restored'
+    );
+    expect(details[0]).not.toContain('labelmap:');
   });
 
   it.each([
@@ -184,18 +225,17 @@ describe('masks dropped during restore', () => {
       };
       setActivePinia(createPinia());
       await seatSpecImage('new-1', 'CT A');
-      const { skipped } = await deserializeSegmentation({
-        manifest: parsed,
-        stateFiles:
-          failure === 'missing'
-            ? stateFiles.filter(({ file }) => file !== brokenFile)
-            : stateFiles,
-        dataIDMap: { 'img-1': 'new-1' },
-        resolveSegment: useSegmentStore().deserialize(parsed, {
-          'img-1': 'new-1',
-        }),
-        io: damagedIO,
-      });
+      const { skipped } = await restoreSegmentationFrom(
+        {
+          parsed,
+          stateFiles:
+            failure === 'missing'
+              ? stateFiles.filter(({ file }) => file !== brokenFile)
+              : stateFiles,
+        },
+        { 'img-1': 'new-1' },
+        damagedIO
+      );
       expect(skipped).toEqual([{ name: 'Liver', reason }]);
       const savedIO = inMemoryArtifactIO();
       const { parsed: saved } = await serializeToStateFiles(

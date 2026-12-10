@@ -1,15 +1,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { test, expect, registerOctTestHooks } from '../fixtures';
+import { test, expect, useReferenceLines } from '../fixtures';
 import { waitForTransitions } from '../pageobjects/volview.page';
 import { CANVAS, CONTROLS, PANEL, WINDOW_TOOL } from './octTestUtils';
-import { deflatedExplicitVR, nonOCTDicom } from '../fixtures/oct/volumes';
-import { createSyntheticOCT } from '../fixtures/oct/dicom';
+import { nonOCTDicom } from '../fixtures/oct/volumes';
 import { paddedSyntheticOCT } from '../fixtures/oct/padding';
+import { createSyntheticOCT } from '../fixtures/oct/dicom';
 import { reference, STEM } from './octInteractionTestUtils';
 
 test.describe('Retinal OCT en-face', () => {
-  registerOctTestHooks();
+  useReferenceLines();
   test('keeps both stacked views visible when double-clicking rendering controls and the view selector', async ({
     page,
     volview,
@@ -256,10 +256,9 @@ test.describe('Retinal OCT en-face', () => {
     layerDisplay,
   }) => {
     const name = STEM + '/retina-padding.dcm';
-    const padded = paddedSyntheticOCT(createSyntheticOCT());
     fs.writeFileSync(
       path.join(utils.makeTempDir(STEM), 'retina-padding.dcm'),
-      padded.bytes
+      paddedSyntheticOCT()
     );
     await utils.openVolViewPage(name);
     await oct.selectEnFace();
@@ -288,8 +287,7 @@ test.describe('Retinal OCT en-face', () => {
   }) => {
     const directory = utils.makeTempDir(STEM);
     const file = path.join(directory, 'retina-padding-deflated.dcm');
-    const padded = paddedSyntheticOCT(createSyntheticOCT());
-    fs.writeFileSync(file, deflatedExplicitVR(padded.bytes));
+    fs.writeFileSync(file, paddedSyntheticOCT({ deflate: true }));
     await volview.open();
     await utils.openThroughDialog(file);
     await volview.waitForViews();
@@ -310,7 +308,7 @@ test.describe('Retinal OCT en-face', () => {
     const image = STEM + '/ordinary-volume.dcm';
     fs.writeFileSync(
       path.join(utils.makeTempDir(STEM), 'ordinary-volume.dcm'),
-      nonOCTDicom(createSyntheticOCT())
+      nonOCTDicom()
     );
     await utils.openVolViewPage(image);
     await oct.selectEnFace();
@@ -329,18 +327,13 @@ test.describe('Retinal OCT en-face', () => {
 
   test('declines an OCT radial acquisition that requires spatial reconstruction', async ({
     utils,
-    scratch,
     oct,
-    octInteraction,
   }) => {
-    const source = octInteraction.stageFixture('synthetic-oct.dcm');
-    const raw = fs.readFileSync(scratch.path(source));
-    const scanPatternOffset = raw.indexOf(Buffer.from('128280'));
-    expect(scanPatternOffset).toBeGreaterThan(0);
-    Buffer.from('128282').copy(raw, scanPatternOffset);
-    const file = STEM + '/synthetic-oct-radial.dcm';
-    fs.writeFileSync(scratch.path(file), raw);
-    await utils.openVolViewPage(file);
+    fs.writeFileSync(
+      path.join(utils.makeTempDir(STEM), 'synthetic-oct-radial.dcm'),
+      createSyntheticOCT({ scanPattern: '128282' })
+    );
+    await utils.openVolViewPage(STEM + '/synthetic-oct-radial.dcm');
     await oct.expectEnFaceDisabledInSwitcher('spatial reconstruction');
   });
 });

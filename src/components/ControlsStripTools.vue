@@ -80,9 +80,7 @@ import ControlButton from '@/src/components/ControlButton.vue';
 import ReasonedAction from '@/src/components/ReasonedAction.vue';
 import ItemGroup from '@/src/components/ItemGroup.vue';
 import GroupableItem from '@/src/components/GroupableItem.vue';
-import { useToolStore, getToolUnavailableReason } from '@/src/store/tools';
-import { useEffectiveView } from '@/src/composables/useEffectiveView';
-import { toRef } from 'vue';
+import { useToolStore } from '@/src/store/tools';
 import MenuControlButton from '@/src/components/MenuControlButton.vue';
 import CropControls from '@/src/components/tools/crop/CropControls.vue';
 import ResetViews from '@/src/components/tools/ResetViews.vue';
@@ -92,9 +90,6 @@ import {
   readableBinding,
   useActionHeld,
 } from '@/src/composables/useKeyboardShortcuts';
-import { useCurrentImage } from '@/src/composables/useCurrentImage';
-import { useViewStore } from '@/src/store/views';
-import { isCineImage } from '@/src/core/cine/isCineImage';
 
 const navigationTools = [
   { value: Tools.Pan, icon: 'mdi-cursor-move', name: 'Pan' },
@@ -123,55 +118,7 @@ export default defineComponent({
   },
   setup() {
     const toolStore = useToolStore();
-    const viewStore = useViewStore();
-
-    const { currentImageID, currentImageData } = useCurrentImage();
-    const noCurrentImage = computed(() => !currentImageID.value);
     const currentTool = computed(() => toolStore.currentTool);
-
-    const windowingUnavailableReason = computed(() => {
-      if (!currentImageID.value) return 'Load an image to adjust window/level.';
-      const scalars = currentImageData.value?.getPointData().getScalars();
-      if (!scalars) return 'The image must finish loading first.';
-      if (isCineImage(currentImageID.value))
-        return 'Cine images already contain display-encoded pixels.';
-      const components = scalars.getNumberOfComponents();
-      if (components === 3 || components === 4)
-        return 'RGB and RGBA images use their original colors.';
-      return '';
-    });
-
-    const activeViewRef = toRef(viewStore, 'activeView');
-    const activeEffective = useEffectiveView(
-      computed(() => activeViewRef.value ?? '')
-    );
-
-    // The rendered viewer is decided by effective kind, not stored slot type:
-    // a cine clip dropped into an Oblique slot still renders as cine, so the
-    // toolbar should treat it as cine, not Oblique.
-    const isObliqueLayout = computed(
-      () => activeEffective.value?.kind === 'oblique'
-    );
-    const obliqueUnavailableTools = new Set([
-      Tools.Crosshairs,
-      Tools.Rectangle,
-      Tools.Polygon,
-      Tools.Ruler,
-      Tools.Crop,
-    ]);
-    const toolUnavailableReason = (tool: Tools) => {
-      if (tool === Tools.Paint)
-        return toolStore.paintUnavailableReason || undefined;
-      const effective = activeEffective.value;
-      const sharedReason = getToolUnavailableReason(tool, effective);
-      if (sharedReason) return sharedReason;
-      if (tool === Tools.WindowLevel && windowingUnavailableReason.value)
-        return windowingUnavailableReason.value;
-      if (noCurrentImage.value) return 'Load an image to use this tool.';
-      if (isObliqueLayout.value && obliqueUnavailableTools.has(tool))
-        return 'This tool is unavailable in an oblique view.';
-      return undefined;
-    };
 
     const enableTempCrosshairs = useActionHeld('temporaryCrosshairs');
 
@@ -200,7 +147,7 @@ export default defineComponent({
     return {
       currentTool,
       setCurrentTool: toolStore.setCurrentTool,
-      toolUnavailableReason,
+      toolUnavailableReason: toolStore.toolUnavailableReason,
       Tools,
       nameToShortcut,
       buttonToolGroups,

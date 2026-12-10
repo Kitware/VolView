@@ -1,5 +1,3 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import type { Locator } from '@playwright/test';
 import { test, expect, useReferenceLines } from '../fixtures';
 import { JHU_RETINAL_LAYERS, RETINAL_OCT_DICOM } from '../datasets';
@@ -223,13 +221,6 @@ test.describe('Public OCT exports', () => {
       page.locator('.v-overlay--active [data-testid="enface-segments-toggle"]')
     ).toHaveAttribute('aria-expanded', 'true');
     await expect(oct.segmentThreshold(names[2])).toHaveValue('20');
-    const captureDirectory = process.env.VOLVIEW_OCT_CAPTURE_DIR;
-    if (captureDirectory) {
-      fs.mkdirSync(captureDirectory, { recursive: true });
-      await page.screenshot({
-        path: path.join(captureDirectory, 'jhu-en-face-controls.png'),
-      });
-    }
     await page.keyboard.press('Escape');
     await oct.expectHighlight(true);
     expect(await volview.getNotificationsCount()).toBe(0);

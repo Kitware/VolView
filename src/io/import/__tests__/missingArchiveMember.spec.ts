@@ -7,7 +7,8 @@ import {
 } from '@/src/io/import/processors/restoreStateFile';
 import type { StateFileSetupResult } from '@/src/io/import/common';
 import { ManifestSchema } from '@/src/io/state-file/schema';
-import { useMessageStore } from '@/src/store/messages';
+import { Skip } from '@/src/utils/evaluateChain';
+import { restoreNoticeDetails } from '@/src/io/import/__tests__/restoreProcessorFixtures';
 
 // ---------------------------------------------------------------------------
 // Regression: a state file whose archive is missing SOME of a dataset's files
@@ -59,6 +60,19 @@ describe('restore with a partially missing dataset archive', () => {
     ]);
   });
 
+  it('leaves a saved archive member to extraction, even when the archive holds a manifest', async () => {
+    const file = await stateZipMissingOneMember();
+
+    const result = await restoreStateFile({
+      type: 'archive',
+      path: 'data/10/a.dcm',
+      parent: { type: 'file', file, fileType: 'application/zip' },
+      stateFileLeaf: { stateID: 'ds-ct' },
+    });
+
+    expect(result).toBe(Skip);
+  });
+
   it('the consolidated notice names a member missing from a dataset that still restored', async () => {
     await completeStateFileRestore(
       ManifestSchema.parse(manifest),
@@ -67,19 +81,51 @@ describe('restore with a partially missing dataset archive', () => {
       { missingFiles: [{ stateID: 'ds-ct', path: 'data/20/b.dcm' }] }
     );
 
-    const warning = useMessageStore().messages.find(
-      (message) => message.title === 'Some scene content could not be restored'
+    expect(restoreNoticeDetails()).toContain('b.dcm');
+  });
+
+  it('names a dataset that loaded elsewhere by how it loaded, not as missing', async () => {
+    await completeStateFileRestore(
+      ManifestSchema.parse(manifest),
+      [],
+      {},
+      { loadedElsewhere: { 'ds-ct': 'loaded as 2 volumes' } }
     );
-    expect(warning?.options.details).toContain('b.dcm');
+
+    expect(restoreNoticeDetails()).toContain(
+      'image: a.dcm, b.dcm (loaded as 2 volumes'
+    );
+    expect(restoreNoticeDetails()).toContain('not restored');
+    expect(restoreNoticeDetails()).not.toMatch(/image: a\.dcm, b\.dcm\n/);
+  });
+
+  it('names the members lost from a dataset that loaded elsewhere', async () => {
+    await completeStateFileRestore(
+      ManifestSchema.parse(manifest),
+      [],
+      {},
+      {
+        missingFiles: [{ stateID: 'ds-ct', path: 'data/20/b.dcm' }],
+        failedLeaves: [{ stateID: 'ds-ct', name: 'a.dcm' }],
+        loadedElsewhere: {
+          'ds-ct':
+            'its size, position or orientation changed since the session was saved',
+        },
+      }
+    );
+
+    expect(restoreNoticeDetails()).toContain(
+      '- file: b.dcm (dataset restored without it)'
+    );
+    expect(restoreNoticeDetails()).toContain(
+      '- file: a.dcm (failed to load; dataset restored without it)'
+    );
   });
 
   it('names the files in a collection that failed to resolve entirely', async () => {
     await completeStateFileRestore(ManifestSchema.parse(manifest), [], {});
 
-    const warning = useMessageStore().messages.find(
-      (message) => message.title === 'Some scene content could not be restored'
-    );
-    expect(warning?.options.details).toContain('image: a.dcm, b.dcm');
-    expect(warning?.options.details).not.toContain('image: ds-ct');
+    expect(restoreNoticeDetails()).toContain('image: a.dcm, b.dcm');
+    expect(restoreNoticeDetails()).not.toContain('image: ds-ct');
   });
 });

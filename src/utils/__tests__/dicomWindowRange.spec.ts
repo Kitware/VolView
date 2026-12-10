@@ -1,21 +1,27 @@
 import { describe, expect, it } from 'vitest';
-import { Tags } from '@/src/core/dicomTags';
+import { Tags } from '@/src/dicom/core/metadata/dicomTags';
 import { getConsistentDicomWindowRange } from '@/src/utils/dicomWindowRange';
+import { readDicomDataset } from '@/src/dicom/core/metadata/readDataset';
+import { datasetFromTags } from '@/tests/dicomDataset';
+import { enhancedFixtureBytes } from '@/tests/fixtures/dicom-pages/enhancedFixtures';
 
 function windowTags(center: string, width: string, voiFunction?: string) {
-  return Object.entries({
-    [Tags.WindowLevel]: center,
-    [Tags.WindowWidth]: width,
-    ...(voiFunction === undefined
-      ? {}
-      : { [Tags.VOILUTFunction]: voiFunction }),
-  });
+  return datasetFromTags(
+    Object.entries({
+      [Tags.WindowLevel]: center,
+      [Tags.WindowWidth]: width,
+      ...(voiFunction === undefined
+        ? {}
+        : { [Tags.VOILUTFunction]: voiFunction }),
+    })
+  );
 }
 
 describe('DICOM window display range', () => {
   it.each([
     ['unsigned identity', '2048', '4096', undefined, [0, 4095]],
     ['signed window', '0', '100', 'LINEAR', [-50, 49]],
+    ['NUL padded values', '7758\0', '13964\0', undefined, [776, 14739]],
     ['fractional exact window', '0.5', '1', 'LINEAR_EXACT', [0, 1]],
     ['sub-unit exact width', '0', '0.25', 'LINEAR_EXACT', [-0.125, 0.125]],
   ] as const)(
@@ -27,7 +33,15 @@ describe('DICOM window display range', () => {
     }
   );
 
-  it('compares parsed values across chunks and defaults an absent function to LINEAR', () => {
+  it('reads an enhanced image window from its Frame VOI LUT functional group', () => {
+    const enhanced = readDicomDataset(
+      enhancedFixtureBytes({ pixelValues: [0, 1], sharedWindow: [40, 400] })
+    );
+
+    expect(getConsistentDicomWindowRange([enhanced])).toEqual([-160, 239]);
+  });
+
+  it('compares parsed values across instances and defaults an absent function to LINEAR', () => {
     expect(
       getConsistentDicomWindowRange([
         windowTags('1000', '2000'),
@@ -47,19 +61,17 @@ describe('DICOM window display range', () => {
   });
 
   it.each([
-    ['no chunks', []],
-    ['missing first metadata', [undefined, windowTags('50', '100')]],
-    ['missing later metadata', [windowTags('50', '100'), null]],
-    ['missing center', [[[Tags.WindowWidth, '100']]]],
-    ['missing width', [[[Tags.WindowLevel, '50']]]],
+    ['no instances', []],
+    ['missing center', [datasetFromTags([[Tags.WindowWidth, '100']])]],
+    ['missing width', [datasetFromTags([[Tags.WindowLevel, '50']])]],
     ['different centers', [windowTags('50', '100'), windowTags('51', '100')]],
     ['different widths', [windowTags('50', '100'), windowTags('50', '101')]],
     [
       'different functions',
       [windowTags('50', '100'), windowTags('50', '100', 'LINEAR_EXACT')],
     ],
-  ] as const)('rejects %s', (_name, metadata) => {
-    expect(getConsistentDicomWindowRange(metadata)).toBeUndefined();
+  ] as const)('rejects %s', (_name, datasets) => {
+    expect(getConsistentDicomWindowRange(datasets)).toBeUndefined();
   });
 
   it.each([

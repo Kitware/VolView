@@ -5,7 +5,7 @@ import vtkDataArray from '@kitware/vtk.js/Common/Core/DataArray';
 import vtkImageData from '@kitware/vtk.js/Common/DataModel/ImageData';
 
 import { useImageStore } from '@/src/store/datasets-images';
-import { generateBugReport } from '@/src/utils/bugReport';
+import { errorText, generateBugReport } from '@/src/utils/bugReport';
 
 const seatImage = (id = 'img-1') => {
   const data = vtkImageData.newInstance();
@@ -47,5 +47,30 @@ describe('generateBugReport', () => {
     expect(report).toContain('Datasets: 2');
     expect(report).toContain('[0]');
     expect(report).toContain('[1]');
+  });
+});
+
+describe('errorText', () => {
+  const withStack = (stack: string | undefined) => {
+    const error = new Error('Pixel Data is cut short');
+    error.stack = stack;
+    return error;
+  };
+
+  it('keeps a stack that starts with the message, as in Chromium', () => {
+    const stack = 'Error: Pixel Data is cut short\n    at read (a.js:1:1)';
+    expect(errorText(withStack(stack))).toBe(stack);
+  });
+
+  it('puts the message before a stack of frames only, as in Firefox', () => {
+    expect(errorText(withStack('read@a.js:1:1'))).toBe(
+      'Error: Pixel Data is cut short\nread@a.js:1:1'
+    );
+  });
+
+  it('gives the message when there is no stack', () => {
+    expect(errorText(withStack(undefined))).toBe(
+      'Error: Pixel Data is cut short'
+    );
   });
 });

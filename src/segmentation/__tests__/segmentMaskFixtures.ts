@@ -5,6 +5,7 @@ import JSZip from 'jszip';
 import vtkDataArray from '@kitware/vtk.js/Common/Core/DataArray';
 import vtkImageData from '@kitware/vtk.js/Common/DataModel/ImageData';
 import type { TypedArray } from '@kitware/vtk.js/types';
+import type { mat3 } from 'gl-matrix';
 import vtkLabelMap from '@/src/vtk/LabelMap';
 
 import { CorePiniaProviderPlugin } from '@/src/core/provider';
@@ -18,6 +19,7 @@ import { usePolygonStore } from '@/src/store/tools/polygons';
 import { useViewStore } from '@/src/store/views';
 import { useSegmentationStore } from '@/src/segmentation/store';
 import {
+  deserializeSegmentation,
   serializeSegmentation,
   type LabelmapIO,
 } from '@/src/segmentation/io/stateFile';
@@ -57,6 +59,8 @@ export type ImageOptions = {
   dimensions?: Index3;
   spacing?: [number, number, number];
   origin?: [number, number, number];
+  /** Row-major 3x3 cosines; vtk's identity when absent. */
+  direction?: readonly number[];
   values?: TypedArray;
   components?: number;
 };
@@ -72,12 +76,14 @@ const shapeImage = <T extends vtkImageData>(
     dimensions = [4, 4, 4],
     spacing = [1, 1, 1],
     origin = [0, 0, 0],
+    direction,
     values,
     components = 1,
   }: ImageOptions
 ) => {
   image.setSpacing(spacing);
   image.setOrigin(origin);
+  if (direction) image.setDirection(direction as mat3);
   image.setDimensions(dimensions);
   image.getPointData().setScalars(
     vtkDataArray.newInstance({
@@ -344,6 +350,29 @@ export const serializeToStateFiles = async (
   const stateFiles = await stateFilesOf(zip, parsed);
   return { zip, parsed, stateFiles };
 };
+
+/**
+ * Restores a serialized scene's masks onto the images `dataIDMap` names, with
+ * the segments the scene's registry resolves through the same map.
+ */
+export const restoreSegmentationFrom = (
+  {
+    parsed,
+    stateFiles,
+  }: {
+    parsed: any;
+    stateFiles: Parameters<typeof deserializeSegmentation>[0]['stateFiles'];
+  },
+  dataIDMap: Record<string, string>,
+  io: LabelmapIO
+) =>
+  deserializeSegmentation({
+    manifest: parsed,
+    stateFiles,
+    dataIDMap,
+    resolveSegment: useSegmentStore().deserialize(parsed, dataIDMap),
+    io,
+  });
 
 /** A plain 4x4x4 image, uncached: the shape most restore specs parent onto. */
 export const makeSpecImage = () => makeImage();

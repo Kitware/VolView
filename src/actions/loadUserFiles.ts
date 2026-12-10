@@ -51,8 +51,7 @@ function findBaseDicom(loadableDataSources: Array<LoadableResult>) {
   const baseDicomVolumes = dicoms
     .map((dicomSource) => {
       const volumeInfo = dicomStore.volumeInfo[dicomSource.dataID];
-      const modality =
-        volumeInfo?.Modality?.trim() as keyof typeof BASE_MODALITY_TYPES;
+      const modality = volumeInfo?.Modality as keyof typeof BASE_MODALITY_TYPES;
       if (modality in BASE_MODALITY_TYPES)
         return {
           dicomSource,
@@ -256,11 +255,7 @@ function matchingSegmentations(
   const otherSegVolumesInStudy = filterOtherVolumesInStudy(
     primaryDataSource.dataID,
     succeeded
-  ).filter((ds) => {
-    const modality = dicomStore.volumeInfo[ds.dataID].Modality;
-    if (!modality) return false;
-    return modality.trim() === 'SEG';
-  });
+  ).filter((ds) => dicomStore.volumeInfo[ds.dataID].Modality === 'SEG');
 
   return [...otherSegVolumesInStudy, ...matchingNames];
 }

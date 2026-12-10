@@ -3,9 +3,8 @@ import { mount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { defineComponent, h, markRaw, nextTick, ref } from 'vue';
 import { createVuetify } from 'vuetify';
-import { Tags } from '@/src/core/dicomTags';
+import { Tags } from '@/src/dicom/core/metadata/dicomTags';
 import { CurrentImageInjectionKey } from '@/src/composables/useCurrentImage';
-import { untilLoaded } from '@/src/composables/untilLoaded';
 import { useImageCacheStore } from '@/src/store/image-cache';
 import { useEnFaceInput } from '@/src/enface/useEnFaceInput';
 import { useThinCalibration } from '@/src/enface/useThinCalibration';
@@ -16,32 +15,33 @@ import { useSegmentStore } from '@/src/segmentation/segments';
 import { useSegmentationStore } from '@/src/segmentation/store';
 import { allocateMask } from '@/src/segmentation/masks/storage';
 import { measureOccupiedDepth } from '@/src/segmentation/measurements/occupiedDepth';
-import { createOCTFixture } from '@/tests/unit/octFixture';
+import { loadOCT } from '@/tests/unit/octFixture';
 import vtkImageData from '@kitware/vtk.js/Common/DataModel/ImageData';
 import vtkDataArray from '@kitware/vtk.js/Common/Core/DataArray';
 import type { mat3 } from 'gl-matrix';
 import type { Extent3D } from '@/src/segmentation/geometry';
+import { setDicomTag } from './dicomMetadataFixture';
+
+const decodeReleases: (() => void)[] = [];
 
 beforeEach(() => setActivePinia(createPinia()));
 afterEach(() => {
+  decodeReleases.splice(0);
   const cache = useImageCacheStore();
   [...cache.imageIds].forEach((id) => cache.removeImage(id));
 });
 
 async function inputFor(pixelSpacing: string, oblique = false) {
-  const fixture = createOCTFixture();
-  await fixture.chunk.loadMeta();
-  fixture.chunk.metadata!.push([Tags.PixelSpacing, pixelSpacing]);
-  await fixture.image.addChunks([fixture.chunk]);
-  const cache = useImageCacheStore();
-  const id = cache.addProgressiveImage(fixture.image);
-  fixture.image.startLoad();
-  await untilLoaded(id);
+  const id = await loadOCT(decodeReleases, undefined, {
+    prepare: (dataset) => setDicomTag(dataset, Tags.PixelSpacing, pixelSpacing),
+  });
   if (oblique) {
     const angle = (3 * Math.PI) / 180;
     const c = Number(Math.cos(angle).toFixed(14));
     const s = Number(Math.sin(angle).toFixed(14));
-    fixture.image.getVtkImageData().setDirection([c, s, 0, -s, c, 0, 0, 0, 1]);
+    useImageCacheStore()
+      .getVtkImageData(id)!
+      .setDirection([c, s, 0, -s, c, 0, 0, 0, 1]);
   }
   return mountInput(id);
 }

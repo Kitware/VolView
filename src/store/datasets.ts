@@ -1,7 +1,11 @@
 import { defineStore } from 'pinia';
 import { computed, shallowRef } from 'vue';
 import { isRegularImage } from '@/src/utils/dataSelection';
-import { DataSource, isRemoteDataSource } from '@/src/io/import/dataSource';
+import {
+  DataSource,
+  isRemoteDataSource,
+  sourceIdentity,
+} from '@/src/io/import/dataSource';
 import { useDICOMStore } from '@/src/store/datasets-dicom';
 import { useImageStore } from '@/src/store/datasets-images';
 import * as Schema from '@/src/io/state-file/schema';
@@ -9,7 +13,6 @@ import { useLayersStore } from '@/src/store/datasets-layers';
 import { useModelStore } from '@/src/store/datasets-models';
 import { useViewConfigStore } from '@/src/store/view-configs';
 import { useImageStatsStore } from '@/src/store/image-stats';
-import { Tags } from '@/src/core/dicomTags';
 
 export const DataType = {
   Image: 'Image',
@@ -21,50 +24,38 @@ interface LoadedData {
   dataSource: DataSource;
 }
 
-function sourceIdentity(dataSource: DataSource): string | undefined {
-  if (dataSource.type === 'chunk') {
-    const sopInstanceUID = dataSource.chunk.metadata
-      ?.find(([tag]) => tag === Tags.SOPInstanceUID)?.[1]
-      ?.trim();
-    if (sopInstanceUID) return `dicom:${sopInstanceUID}`;
-  }
+// Remote provenance survives a merge: it is the copy that can be re-fetched
+// when the session is restored.
+const preferRemote = (incoming: DataSource, kept: DataSource) =>
+  isRemoteDataSource(incoming) && !isRemoteDataSource(kept);
 
-  if (dataSource.type === 'uri') return `uri:${dataSource.uri}`;
-  if (dataSource.type === 'archive') {
-    const parent = sourceIdentity(dataSource.parent);
-    return parent ? `archive:${parent}:${dataSource.path}` : undefined;
-  }
-  if (dataSource.type === 'file') {
-    if (dataSource.parent) return sourceIdentity(dataSource.parent);
-    const relativePath = dataSource.file.webkitRelativePath || '';
-    return [
-      'file',
-      relativePath,
-      dataSource.file.name,
-      dataSource.file.size,
-      dataSource.file.lastModified,
-      dataSource.file.type,
-    ].join(':');
-  }
-  if (dataSource.parent) return sourceIdentity(dataSource.parent);
-  return undefined;
-}
-
+/**
+ * The incoming collection names the copy of every member the dataset now
+ * reads, so it decides membership and provenance: a member the dataset no
+ * longer holds (moved to a sibling volume by a replan) is dropped. The existing
+ * collection only contributes remote provenance an incoming member that is not
+ * a DICOM instance lacks.
+ */
 function mergeCollectionSources(
   existing: DataSource,
   incoming: DataSource
 ): DataSource {
   if (existing.type !== 'collection' || incoming.type !== 'collection') {
-    return isRemoteDataSource(incoming) && !isRemoteDataSource(existing)
-      ? incoming
-      : existing;
+    return preferRemote(incoming, existing) ? incoming : existing;
   }
+
+  const priorByIdentity = new Map<string, DataSource>();
+  existing.sources.forEach((source) => {
+    const identity = sourceIdentity(source);
+    if (identity !== undefined && !priorByIdentity.has(identity))
+      priorByIdentity.set(identity, source);
+  });
 
   const merged: DataSource[] = [];
   const indexByIdentity = new Map<string, number>();
   const seenByReference = new Set<DataSource>();
 
-  [...existing.sources, ...incoming.sources].forEach((source) => {
+  incoming.sources.forEach((source) => {
     const identity = sourceIdentity(source);
     if (identity === undefined) {
       if (!seenByReference.has(source)) {
@@ -75,16 +66,19 @@ function mergeCollectionSources(
     }
 
     const existingIndex = indexByIdentity.get(identity);
-    if (existingIndex === undefined) {
-      indexByIdentity.set(identity, merged.length);
-      merged.push(source);
+    if (existingIndex !== undefined) {
+      if (preferRemote(source, merged[existingIndex]))
+        merged[existingIndex] = source;
       return;
     }
 
-    const kept = merged[existingIndex];
-    if (isRemoteDataSource(source) && !isRemoteDataSource(kept)) {
-      merged[existingIndex] = source;
-    }
+    const prior = priorByIdentity.get(identity);
+    indexByIdentity.set(identity, merged.length);
+    merged.push(
+      prior && source.type !== 'dicom' && preferRemote(prior, source)
+        ? prior
+        : source
+    );
   });
 
   return { type: 'collection', sources: merged };
@@ -108,6 +102,7 @@ function serializeLoadedData(loadedDataSources: Array<LoadedData>) {
   const serializedDependencies: Array<Schema.DataSourceType> = [];
   const dataIDToDataSourceID: Record<string, number> = {};
   const files: Record<string, File> = {};
+  const fileToSourceId = new Map<File, number>();
 
   function serializeDataSource(ds: DataSource): number {
     if (dataSourceToId.has(ds)) {
@@ -122,8 +117,11 @@ function serializeLoadedData(loadedDataSources: Array<LoadedData>) {
         return serializeDataSource(parent);
       }
 
+      const existingFile = fileToSourceId.get(ds.file);
+      if (existingFile !== undefined) return existingFile;
       const id = nextId();
       dataSourceToId.set(ds, id);
+      fileToSourceId.set(ds.file, id);
 
       const fileId = nextId();
       files[fileId] = ds.file;
@@ -132,6 +130,7 @@ function serializeLoadedData(loadedDataSources: Array<LoadedData>) {
         type: 'file',
         fileId,
         fileType: ds.fileType,
+        lastModified: ds.file.lastModified,
       });
       return id;
     }
@@ -176,12 +175,12 @@ function serializeLoadedData(loadedDataSources: Array<LoadedData>) {
       return id;
     }
 
-    if (type === 'chunk') {
-      // chunk derives from the parent. Just return the serialized parent.
+    if (type === 'dicom') {
+      // An instance derives from the parent. Just return the serialized parent.
       if (ds.parent) {
         return serializeDataSource(ds.parent);
       }
-      throw new Error('Chunk does not have a parent');
+      throw new Error('DICOM instance does not have a parent');
     }
 
     throw new Error(`Invalid data source type: ${type as string}`);
@@ -285,10 +284,10 @@ export const useDatasetStore = defineStore('dataset', () => {
 
   function addDataSources(sources: Array<LoadedData>) {
     // Re-importing the same data yields the same dataID (e.g. the same DICOM
-    // series dragged in twice). Keep one dataset entry while merging distinct
-    // collection members so incremental imports retain every slice. Duplicate
-    // DICOM instances are keyed by SOP Instance UID, preferring remote
-    // provenance when both local and remote forms are available.
+    // series dragged in twice). Keep one dataset entry and let the incoming
+    // collection, which names the copy of every member the volume now reads,
+    // decide its provenance. Duplicate DICOM instances are keyed by their
+    // registry identity.
     const byId = new Map(loadedData.value.map((d) => [d.dataID, d]));
     sources.forEach((d) => {
       const existing = byId.get(d.dataID);

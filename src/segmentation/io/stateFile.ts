@@ -14,12 +14,17 @@ import {
   type PlannedMask,
   type LabelmapRestoreSource,
 } from '@/src/io/import/labelmapImports';
-import type { Manifest, StateFile } from '@/src/io/state-file/schema';
+import {
+  manifestDatasets,
+  type Manifest,
+  type StateFile,
+} from '@/src/io/state-file/schema';
 import { makeMaskArchivePath } from '@/src/io/state-file/maskArchivePath';
 import type { FileEntry } from '@/src/io/types';
 import { toLabelmapSegment } from '@/src/segmentation/segment';
 import { cleanUndefined } from '@/src/utils';
-import { COMPOUND_EXTENSIONS, normalize } from '@/src/utils/path';
+import { COMPOUND_EXTENSIONS } from '@/src/utils/path';
+import { archivePathKey } from '@/src/io/zip';
 import { FILE_EXTENSIONS } from '@/src/io/mimeTypes';
 import {
   componentCount,
@@ -60,9 +65,6 @@ export type LabelmapIO = {
     file: File
   ) => Promise<{ image: vtkImageData; headerMetadata?: Map<string, string> }>;
 };
-
-// ZIP entries are relative; extraction may prefix a root member with a slash.
-const archivePathKey = (path: string) => normalize(path).replace(/^\/+/, '');
 
 // Longest first, so 'seg.nrrd' ends a name before 'nrrd' does.
 const IMAGE_EXTENSIONS = [...COMPOUND_EXTENSIONS, ...FILE_EXTENSIONS].sort(
@@ -285,6 +287,7 @@ export async function deserializeSegmentation({
       skipped.push({
         name: item.name,
         reason: 'parent image did not load',
+        parentImage: item.parentImage,
       });
       return false;
     }
@@ -436,12 +439,16 @@ export async function deserializeSegmentation({
     });
     return [];
   });
+  const savedGrids = new Set(
+    manifestDatasets(manifest).flatMap(({ id, grid }) => (grid ? [id] : []))
+  );
   const prepared = prepareRestoreBindings({
     segmentations: wireSegmentations,
     dataIDMap,
     loaded: maskLabelmaps,
     label: maskLabel,
     getParentImage: (id) => imageCacheStore.getVtkImageData(id) ?? undefined,
+    hasSavedGrid: (id) => savedGrids.has(id),
   });
   skipped.push(...prepared.skipped);
   const { acceptedBindings } = prepared;

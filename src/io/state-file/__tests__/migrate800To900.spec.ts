@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { migrateManifest } from '@/src/io/state-file/migrations';
 import { ManifestSchema } from '@/src/io/state-file/schema';
+import { MANIFEST_VERSION } from '@/src/io/state-file/serialize';
 
 const view = (id: string, orientation: string) => ({
   id,
@@ -45,7 +46,7 @@ describe('8.0.0 -> 9.0.0 migration', () => {
       },
     });
 
-    expect(manifest.version).toBe('9.0.0');
+    expect(manifest.version).toBe(MANIFEST_VERSION);
     expect(manifest.layout).toEqual({
       direction: 'column',
       items: [

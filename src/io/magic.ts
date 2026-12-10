@@ -1,4 +1,6 @@
-import StreamingByteReader from '@/src/core/streaming/streamingByteReader';
+import StreamingByteReader from '@/src/dicom/core/header/streamingByteReader';
+import { sniffDicomLayout } from '@/src/dicom/core/metadata/dicomLayout';
+import { FILE_EXT_TO_MIME } from '@/src/io/mimeTypes';
 import { Maybe } from '../types';
 
 interface MagicDatabase {
@@ -17,7 +19,7 @@ const FILE_MAGIC_DB: MagicDatabase[] = [
     header: [0x50, 0x4b, 0x03, 0x04], // PK\x03\x04
   },
   {
-    mime: 'application/dicom',
+    mime: FILE_EXT_TO_MIME.dcm,
     skip: 128,
     header: Array.from('DICM').map((c) => c.charCodeAt(0)),
   },
@@ -44,6 +46,17 @@ function prefixEquals(
   return true;
 }
 
+// A DICOM data set written without the Part 10 preamble has no magic, so
+// its first element decides once every magic has failed.
+const bareDicomMime = (head: Uint8Array) => {
+  try {
+    sniffDicomLayout(head);
+    return FILE_EXT_TO_MIME.dcm;
+  } catch {
+    return null;
+  }
+};
+
 export async function getFileMimeFromMagic(file: File): Promise<Maybe<string>> {
   return new Promise((resolve) => {
     const head = file.slice(0, HEAD_CHUNK);
@@ -57,13 +70,13 @@ export async function getFileMimeFromMagic(file: File): Promise<Maybe<string>> {
           return;
         }
       }
-      resolve(null);
+      resolve(bareDicomMime(chunk));
     };
     reader.readAsArrayBuffer(head);
   });
 }
 
-const STREAMING_MAGIC_ORDER = FILE_MAGIC_DB.sort(
+const STREAMING_MAGIC_ORDER = [...FILE_MAGIC_DB].sort(
   (a, b) => a.readTotal - b.readTotal
 );
 
@@ -86,5 +99,5 @@ export function* getFileMimeFromMagicStream(reader: StreamingByteReader) {
       return mime;
     }
   }
-  return null;
+  return bareDicomMime(Uint8Array.from(head));
 }

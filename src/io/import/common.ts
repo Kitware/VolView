@@ -116,7 +116,8 @@ export const asOkayResult = (dataSource: DataSource): OkayResult => ({
   dataSource,
 });
 
-export type ArchiveContents = Record<string, File>;
+/** Members in archive order, their paths without leading slashes. */
+export type ArchiveContents = Array<{ path: string; file: File }>;
 export type ArchiveCache = Map<File, Awaitable<ArchiveContents>>;
 
 export type ImportContext = {
@@ -126,9 +127,6 @@ export type ImportContext = {
   /** Set once a state file in this import has restored its layout. */
   restoredLayout?: boolean;
   onCleanup?: (fn: () => void) => void;
-  importDataSources?: (
-    dataSources: DataSource[]
-  ) => Promise<ImportDataSourcesResult[]>;
 };
 
 export type ImportHandler = ChainHandler<

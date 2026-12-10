@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import JSZip from 'jszip';
-import { test, expect, registerOctTestHooks } from '../fixtures';
+import { test, expect, useReferenceLines } from '../fixtures';
 import { createNrrdVolume, createVtiVolume } from '../fixtures/oct/volumes';
 import type { VolViewPage } from '../pageobjects/volview.page';
 import type { Utils } from './utils';
@@ -165,7 +165,7 @@ async function expectPixels(oct: OctUtils, samples: readonly Sample[]) {
 }
 
 test.describe('En face segmentation projections', () => {
-  registerOctTestHooks();
+  useReferenceLines();
 
   test('draws shown segments where they cross the slab, with overlaps', async ({
     page,

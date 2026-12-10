@@ -1,6 +1,7 @@
 import { computed, onBeforeUnmount, ref } from 'vue';
 import { adjacentNumber } from '@/src/utils/adjacentNumber';
 import { isValidDisplayRange } from '@/src/utils/isValidDisplayRange';
+import { clampValue } from '@/src/utils';
 
 export type DisplayRange = readonly [number, number];
 type Handle = 'min' | 'max' | 'center';
@@ -29,8 +30,6 @@ export function useDisplayRangeSlider(
 ) {
   const track = ref<HTMLElement>();
   let drag: Drag | undefined;
-  const clamp = (value: number, low: number, high: number) =>
-    Math.max(low, Math.min(high, value));
   const span = computed(() => props.dataRange[1] - props.dataRange[0]);
 
   const valid = computed(
@@ -58,8 +57,8 @@ export function useDisplayRangeSlider(
       return [Math.max(low, endpointLimit(range[0], 1)), high];
     const halfWidth = (range[1] - range[0]) / 2;
     const limit = Number.MAX_VALUE - halfWidth;
-    const first = clamp(low + halfWidth, -limit, limit);
-    const second = clamp(high - halfWidth, -limit, limit);
+    const first = clampValue(low + halfWidth, -limit, limit);
+    const second = clampValue(high - halfWidth, -limit, limit);
     // A wide window can move while continuing to cover the image range.
     return [Math.min(first, second), Math.max(first, second)];
   };
@@ -107,7 +106,7 @@ export function useDisplayRangeSlider(
 
   const positionFraction = (handle: Handle) =>
     valid.value
-      ? (clamp(value(handle), ...props.dataRange) - props.dataRange[0]) /
+      ? (clampValue(value(handle), ...props.dataRange) - props.dataRange[0]) /
         span.value
       : 0.5;
 
@@ -119,7 +118,7 @@ export function useDisplayRangeSlider(
   ) => {
     if (disabledReason() || !Number.isFinite(target)) return;
     const [low, high] = interactionBounds(handle, range, domain);
-    const next = clamp(target, low, high);
+    const next = clampValue(target, low, high);
     let result: [number, number];
     if (handle === 'min') result = [next, range[1]];
     else if (handle === 'max') result = [range[0], next];
@@ -128,7 +127,7 @@ export function useDisplayRangeSlider(
       const first = Math.min(domain[0], Number.MAX_VALUE - width);
       const second = Math.max(-Number.MAX_VALUE, domain[1] - width);
       const delta = next - value('center', range);
-      const minimum = clamp(
+      const minimum = clampValue(
         Number.isFinite(delta) ? range[0] + delta : next - width / 2,
         Math.min(first, second, range[0]),
         Math.max(first, second, range[0])

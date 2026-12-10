@@ -146,7 +146,7 @@ describe('the process Preview button', () => {
 
   it.each([
     ['no image is viewed', undefined, 'Load an image to paint'],
-    ['a clip is viewed', 'cine-1', 'A clip cannot be painted'],
+    ['a clip is viewed', 'cine-1', 'A clip cannot hold a painted segmentation'],
   ])(
     'says why Paint is unavailable when %s',
     async (_case, imageId, reason) => {

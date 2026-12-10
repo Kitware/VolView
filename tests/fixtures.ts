@@ -1,5 +1,3 @@
-import * as fs from 'node:fs';
-import * as path from 'node:path';
 import {
   test as base,
   type Browser,
@@ -229,23 +227,3 @@ export const useReferenceLines = () =>
     await volview.open();
     await referenceLines.setReferenceLinesEnabled(true);
   });
-
-/**
- * Reference lines on for every test, and with VOLVIEW_OCT_CAPTURE_DIR set, a
- * screenshot of each failed test written there.
- */
-export const registerOctTestHooks = () => {
-  useReferenceLines();
-  test.afterEach(async ({ page }, testInfo) => {
-    const captureDirectory = process.env.VOLVIEW_OCT_CAPTURE_DIR;
-    if (captureDirectory && testInfo.status !== testInfo.expectedStatus) {
-      fs.mkdirSync(captureDirectory, { recursive: true });
-      await page.screenshot({
-        path: path.join(
-          captureDirectory,
-          'failure-' + testInfo.title.slice(0, 20) + '.png'
-        ),
-      });
-    }
-  });
-};

@@ -1,5 +1,8 @@
 import { defineStore } from 'pinia';
-import { resolveBaseColorPreset } from '@/src/vtk/LayerColorPresets';
+import {
+  MONOCHROME1_PRESET,
+  resolveBaseColorPreset,
+} from '@/src/vtk/LayerColorPresets';
 import { markRaw, reactive, ref } from 'vue';
 import { createEventHook } from '@vueuse/core';
 import deepEqual from 'fast-deep-equal';
@@ -17,12 +20,15 @@ import {
   type WindowingAutoRanges,
 } from '@/src/constants';
 import { useImageStatsStore } from '@/src/store/image-stats';
+import { useImageCacheStore } from '@/src/store/image-cache';
+import DicomVolumeImage from '@/src/core/streaming/dicomVolumeImage';
 import { createViewConfigSerializer } from '@/src/store/view-configs/common';
 import type { StateFile, ViewConfig } from '@/src/io/state-file/schema';
 import { WindowLevelConfig } from '@/src/store/view-configs/types';
 import { isDicomImage } from '@/src/utils/dataSelection';
 import { getWindowLevels, useDICOMStore } from '@/src/store/datasets-dicom';
 import type { ViewInfo } from '@/src/types/views';
+import { isCineImage } from '@/src/core/cine/isCineImage';
 
 type WindowingAutoSource = {
   ranges: WindowingAutoRanges | null;
@@ -39,6 +45,27 @@ const autoRangeKeys = Object.keys(WLAutoRanges) as Array<
 export const sharesSourceWindowing = (view: Maybe<ViewInfo>) =>
   view != null && view.type !== 'EnFace';
 
+/**
+ * Why window/level cannot change how an image displays, or '' when it can.
+ * Clips hold display-encoded pixels and RGB(A) images show their own colors;
+ * any other image, a two-component (luminance and alpha) one included, is
+ * windowed on its first component.
+ */
+export function windowingUnavailableReason(imageId: Maybe<string>) {
+  if (!imageId) return 'Load an image to adjust window/level.';
+  const scalars = useImageCacheStore()
+    .getVtkImageData(imageId)
+    ?.getPointData()
+    .getScalars();
+  if (!scalars) return 'The image must finish loading first.';
+  if (isCineImage(imageId))
+    return 'Cine images already contain display-encoded pixels.';
+  const components = scalars.getNumberOfComponents();
+  if (components === 3 || components === 4)
+    return 'RGB and RGBA images use their original colors.';
+  return '';
+}
+
 type WindowLevel = {
   width: number;
   level: number;
@@ -48,6 +75,15 @@ const minMaxToWidthLevel = (min: number, max: number) => ({
   width: max - min,
   level: (max + min) / 2,
 });
+
+/** The value range a window spans, defaulting to the default window. */
+export const windowRange = (
+  config: Maybe<Partial<WindowLevel>>
+): [number, number] => {
+  const width = config?.width ?? 1;
+  const level = config?.level ?? 0.5;
+  return [level - width / 2, level + width / 2];
+};
 
 const withAppearanceDefaults = (config: WindowLevelConfig) => ({
   ...config,
@@ -94,8 +130,18 @@ export const useWindowingStore = defineStore('windowing', () => {
     return minMaxToWidthLevel(min, max);
   };
 
+  const defaultPreset = (dataID: string) => {
+    const image = useImageCacheStore().imageById[dataID];
+    return image instanceof DicomVolumeImage && image.isMonochrome1()
+      ? { preset: MONOCHROME1_PRESET }
+      : {};
+  };
+
   const computeDefaultConfig = (viewID: string, dataID: string) => {
-    const defaults = defaultWindowLevelConfig();
+    const defaults = {
+      ...defaultWindowLevelConfig(),
+      ...defaultPreset(dataID),
+    };
     const source = getDoubleKeyRecord(autoRangeSources, viewID, dataID);
     if (source) {
       return { ...defaults, auto: 'LowContrast' as const, useAuto: true };
@@ -177,12 +223,7 @@ export const useWindowingStore = defineStore('windowing', () => {
   const getRange = (viewID: string, dataID: string): [number, number] => {
     const source = getDoubleKeyRecord(autoRangeSources, viewID, dataID);
     if (source?.ranges) return [...source.ranges.FullRange];
-    if (source) {
-      const config = getConfig(viewID, dataID);
-      const width = config.width ?? 1;
-      const level = config.level ?? 0.5;
-      return [level - width / 2, level + width / 2];
-    }
+    if (source) return windowRange(getConfig(viewID, dataID));
     const stats = imageStatsStore.stats[dataID];
     return stats?.scalarMin != null && stats.scalarMax != null
       ? [stats.scalarMin, stats.scalarMax]

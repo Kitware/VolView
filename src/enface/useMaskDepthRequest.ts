@@ -50,8 +50,22 @@ export function useMaskDepthRequest(
       extent: binding.value.extent,
     };
   });
-  const geometryReason = computed(() => {
+  // Loading slices modifies the volume many times without moving its voxels,
+  // so dependents rerun only when this signature changes.
+  const volumeGeometry = computed(() => {
     void volumeRevision.value;
+    const image = currentImageData.value;
+    return image
+      ? JSON.stringify([
+          image.getDimensions(),
+          image.getOrigin(),
+          image.getSpacing(),
+          image.getDirection(),
+        ])
+      : '';
+  });
+  const geometryReason = computed(() => {
+    void volumeGeometry.value;
     void maskRevision.value;
     const parent = currentImageData.value;
     if (!binding.value || !parent) return null;
@@ -118,7 +132,6 @@ export function useMaskDepthRequest(
   });
 
   const request = computed((): OccupiedDepthRequest | null => {
-    void volumeRevision.value;
     const image = currentImageData.value;
     const mask = measurementMask.value;
     if (!image || !mask || isEmptyExtent(mask.extent) || geometryReason.value)
@@ -127,11 +140,7 @@ export function useMaskDepthRequest(
       dimensions: image.getDimensions(),
       source: image,
       segment: unref(segmentId),
-      grid: JSON.stringify([
-        image.getOrigin(),
-        image.getSpacing(),
-        image.getDirection(),
-      ]),
+      grid: volumeGeometry.value,
       axis: slabAxis.value,
       first: slabFirst.value,
       last: slabLast.value,

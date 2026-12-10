@@ -1,9 +1,9 @@
 import vtkColorTransferFunction from '@kitware/vtk.js/Rendering/Core/ColorTransferFunction';
 import vtkColorMaps from '@kitware/vtk.js/Rendering/Core/ColorTransferFunction/ColorMaps';
+import { clampValue } from '@/src/utils';
 
 type Range = readonly [number, number];
 const samples = new WeakMap<object, number[][]>();
-const clamp = (value: number) => Math.max(0, Math.min(1, value));
 
 function getSamples(
   preset: NonNullable<ReturnType<typeof vtkColorMaps.getPresetByName>>
@@ -61,13 +61,13 @@ export function colorMapGradient(
     .map((value) => {
       const fraction =
         value <= min ? 0 : value >= max ? 1 : (value - min) / width;
-      const index = clamp(fraction) * (colors.length - 1);
+      const index = clampValue(fraction, 0, 1) * (colors.length - 1);
       const first = Math.floor(index);
       const second = Math.min(first + 1, colors.length - 1);
       const rgb = colors[first].map((channel, component) =>
         Math.round(mix(channel, colors[second][component], index - first) * 255)
       );
-      const alpha = transparentBackground ? clamp(fraction * 10) : 1;
+      const alpha = transparentBackground ? clampValue(fraction * 10, 0, 1) : 1;
       const position = span === 0 ? 0 : ((value - low) / span) * 100;
       return `rgba(${rgb.join(',')},${alpha}) ${position}%`;
     });
