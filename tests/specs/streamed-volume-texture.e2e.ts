@@ -98,12 +98,11 @@ async function redraw3D(page: Page) {
 
 /** Share of the 3D view's rows that show any of the volume. */
 async function volumeHeight(utils: Utils) {
-  const [{ width, data }] = await utils.captureViewPixels(
+  const [{ width, height: rows, data }] = await utils.captureViewPixels(
     VIEW,
     60,
     'volume.png'
   );
-  const rows = data.length / 4 / width;
   const filled = Array.from({ length: rows }, (_, row) =>
     data
       .subarray(row * width * 4, (row + 1) * width * 4)

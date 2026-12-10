@@ -31,8 +31,7 @@ const createSplitHelpers = ({
         2,
         fileName
       );
-      return views.map(({ width, data }) => {
-        const height = data.length / 4 / width;
+      return views.map(({ width, height, data }) => {
         const columns = Array.from({ length: width }, (_, x) =>
           Array.from({ length: height }, (__, y) => (y * width + x) * 4).some(
             (offset) =>
