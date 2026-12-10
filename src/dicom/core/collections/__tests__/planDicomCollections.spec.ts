@@ -789,14 +789,32 @@ describe('acquisition descriptors', () => {
     expect(plan(members)).toEqual(plan([...members].reverse()));
   });
 
-  it('keeps incompatible acquisition descriptors apart when geometry is unreadable', () => {
+  it('plans each image with neither a position nor an orientation on its own', () => {
+    // A PA and a lateral radiograph of one series, both the same size.
+    const views = ['pa', 'lateral'].map((uid, index) =>
+      makeFacts(uid, {
+        orientation: undefined,
+        position: undefined,
+        projectedPosition: undefined,
+        instanceNumber: index + 1,
+      })
+    );
+
+    const collections = plan(views);
+
+    expect(collections.map((collection) => collection.members)).toEqual(
+      expect.arrayContaining([[views[0]], [views[1]]])
+    );
+    expect(collections).toHaveLength(2);
+    expect(collections.flatMap((collection) => collection.warnings)).toEqual(
+      []
+    );
+  });
+
+  it('keeps incompatible acquisition descriptors apart when positions are unreadable', () => {
     const collections = plan(
       ['first', 'second'].map((sequenceName) =>
-        makeFacts(sequenceName, {
-          sequenceName,
-          orientation: undefined,
-          position: undefined,
-        })
+        makeFacts(sequenceName, { sequenceName, position: undefined })
       )
     );
 
