@@ -113,11 +113,63 @@ index ba92841..a59d269 100644
  			const background = model.renderable.getBackgroundByReference();
  			gl.clearColor(background[0], background[1], background[2], background[3]);
  			clearMask |= gl.COLOR_BUFFER_BIT;
+diff --git a/node_modules/@kitware/vtk.js/Rendering/OpenGL/Texture.js b/node_modules/@kitware/vtk.js/Rendering/OpenGL/Texture.js
+--- a/node_modules/@kitware/vtk.js/Rendering/OpenGL/Texture.js
++++ b/node_modules/@kitware/vtk.js/Rendering/OpenGL/Texture.js
+@@ -779,11 +779,16 @@
+ 		model.height = height;
+ 		model.depth = depth;
+ 		model.numberOfDimensions = 3;
++		const hasUpdatedExtents = updatedExtents.length > 0;
++		const rebuildEntireTexture = !hasUpdatedExtents || !DeepEqual(model._prevTexParams, getTexParams());
++		// Storage from texStorage3D is immutable, so a new format needs a new texture.
++		if (rebuildEntireTexture && model.handle && model._prevTexParams && useTexStorage(dataTypeToUse)) {
++			model.context.deleteTexture(model.handle);
++			model.handle = 0;
++		}
+ 		model._openGLRenderWindow.activateTexture(publicAPI);
+ 		publicAPI.createTexture();
+ 		publicAPI.bind();
+-		const hasUpdatedExtents = updatedExtents.length > 0;
+-		const rebuildEntireTexture = !hasUpdatedExtents || !DeepEqual(model._prevTexParams, getTexParams());
+ 		const dataArray = [dataToUse];
+ 		const pixData = publicAPI.updateArrayDataTypeForGL(dataTypeToUse, dataArray, true, rebuildEntireTexture ? [] : updatedExtents);
+ 		model.context.pixelStorei(model.context.UNPACK_ALIGNMENT, 1);
 diff --git a/node_modules/@kitware/vtk.js/Rendering/OpenGL/VolumeMapper.js b/node_modules/@kitware/vtk.js/Rendering/OpenGL/VolumeMapper.js
-index d15591b..c9baa06 100644
 --- a/node_modules/@kitware/vtk.js/Rendering/OpenGL/VolumeMapper.js
 +++ b/node_modules/@kitware/vtk.js/Rendering/OpenGL/VolumeMapper.js
-@@ -868,7 +868,7 @@ function vtkOpenGLVolumeMapper(publicAPI, model) {
+@@ -22,6 +22,13 @@
+ import { mat3, mat4, vec3 } from "gl-matrix";
+ // Sources/Rendering/OpenGL/VolumeMapper/index.js
+ var { vtkWarningMacro, vtkErrorMacro } = macros_exports;
++// The texture format depends on the filter (16 bit normalized textures are not
++// linearly filterable everywhere), so set it before the texture is built.
++function setScalarTextureFilter(scalarTexture, volumeProperty) {
++	const filter = volumeProperty.getInterpolationType() === InterpolationType.NEAREST ? Filter.NEAREST : Filter.LINEAR;
++	scalarTexture.setMinificationFilter(filter);
++	scalarTexture.setMagnificationFilter(filter);
++}
+ var preAllocatedMatrices = {
+ 	idxToView: mat4.identity(/* @__PURE__ */ new Float64Array(16)),
+ 	vecISToVCMatrix: mat3.identity(/* @__PURE__ */ new Float64Array(9)),
+@@ -649,15 +656,7 @@
+ 		publicAPI.updateBufferObjects(ren, actor);
+ 		const volumeProperties = actor.getProperties();
+ 		model.currentValidInputs.forEach(({ inputIndex }) => {
+-			const interpolationType = volumeProperties[inputIndex].getInterpolationType();
+-			const scalarTexture = model.scalarTextures[inputIndex];
+-			if (interpolationType === InterpolationType.NEAREST) {
+-				scalarTexture.setMinificationFilter(Filter.NEAREST);
+-				scalarTexture.setMagnificationFilter(Filter.NEAREST);
+-			} else {
+-				scalarTexture.setMinificationFilter(Filter.LINEAR);
+-				scalarTexture.setMagnificationFilter(Filter.LINEAR);
+-			}
++			setScalarTextureFilter(model.scalarTextures[inputIndex], volumeProperties[inputIndex]);
+ 		});
+ 		if (model.zBufferTexture !== null) model.zBufferTexture.activate();
+ 	};
+@@ -868,12 +867,13 @@
  			const reBuildTex = !tex?.oglObject?.getHandle() || tex?.hash !== scalarsHash;
  			const updatedExtents = volumeProperty.getUpdatedExtents();
  			const hasUpdatedExtents = !!updatedExtents.length;
@@ -126,7 +178,21 @@ index d15591b..c9baa06 100644
  				const newScalarTexture = Texture_default.newInstance();
  				newScalarTexture.setOpenGLRenderWindow(model._openGLRenderWindow);
  				const dims = imageData.getDimensions();
-@@ -894,6 +894,7 @@ function vtkOpenGLVolumeMapper(publicAPI, model) {
+ 				newScalarTexture.setOglNorm16Ext(model.context.getExtension("EXT_texture_norm16"));
+ 				newScalarTexture.resetFormatAndType();
++				setScalarTextureFilter(newScalarTexture, volumeProperty);
+ 				newScalarTexture.create3DFilterableFromDataArray({
+ 					width: dims[0],
+ 					height: dims[1],
+@@ -887,6 +887,7 @@
+ 			if (hasUpdatedExtents) {
+ 				volumeProperty.setUpdatedExtents([]);
+ 				const dims = imageData.getDimensions();
++				setScalarTextureFilter(model.scalarTextures[component], volumeProperty);
+ 				model.scalarTextures[component].create3DFilterableFromDataArray({
+ 					width: dims[0],
+ 					height: dims[1],
+@@ -894,6 +895,7 @@
  					dataArray: scalars,
  					updatedExtents
  				});
