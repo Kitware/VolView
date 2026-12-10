@@ -1,0 +1,53 @@
+/** Reverses `toAscii`: one byte per code unit. */
+export const toBytes = (raw: string) =>
+  Uint8Array.from(raw, (char) => char.charCodeAt(0) & 0xff);
+
+/**
+ * dcmjs's `constants.encodingMapping`, copied so the page need not load dcmjs
+ * to decode text, plus the Defined Terms of PS3.3 C.12.1.1.2 it lacks. A Map
+ * keeps a name like 'constructor' from resolving to an inherited member.
+ */
+const ENCODING_LABELS = new Map(
+  Object.entries({
+    '': 'iso-8859-1',
+    'iso-ir-6': 'iso-8859-1',
+    'iso-ir-13': 'shift-jis',
+    'iso-ir-100': 'latin1',
+    'iso-ir-101': 'iso-8859-2',
+    'iso-ir-109': 'iso-8859-3',
+    'iso-ir-110': 'iso-8859-4',
+    'iso-ir-126': 'iso-ir-126',
+    'iso-ir-127': 'iso-ir-127',
+    'iso-ir-138': 'iso-ir-138',
+    'iso-ir-144': 'iso-ir-144',
+    'iso-ir-148': 'iso-ir-148',
+    'iso-ir-166': 'tis-620',
+    'iso-2022-ir-6': 'iso-8859-1',
+    'iso-2022-ir-13': 'shift-jis',
+    'iso-2022-ir-87': 'iso-2022-jp',
+    'iso-2022-ir-100': 'latin1',
+    'iso-2022-ir-101': 'iso-8859-2',
+    'iso-2022-ir-109': 'iso-8859-3',
+    'iso-2022-ir-110': 'iso-8859-4',
+    'iso-2022-ir-126': 'iso-ir-126',
+    'iso-2022-ir-127': 'iso-ir-127',
+    'iso-2022-ir-138': 'iso-ir-138',
+    'iso-2022-ir-144': 'iso-ir-144',
+    'iso-2022-ir-148': 'iso-ir-148',
+    'iso-2022-ir-149': 'euc-kr',
+    'iso-2022-ir-159': 'iso-2022-jp',
+    'iso-2022-ir-166': 'tis-620',
+    'iso-2022-ir-58': 'iso-ir-58',
+    'iso-ir-192': 'utf-8',
+    gb18030: 'gb18030',
+    'iso-2022-gbk': 'gbk',
+    'iso-2022-58': 'gb2312',
+    gbk: 'gbk',
+    'iso-ir-203': 'iso-8859-15',
+    'iso-2022-ir-203': 'iso-8859-15',
+  })
+);
+
+/** DICOM character set name, without padding, to `TextDecoder` label. */
+export const encodingLabel = (name: string) =>
+  ENCODING_LABELS.get(name.replace(/[_ ]/g, '-').toLowerCase());
