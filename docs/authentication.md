@@ -35,10 +35,13 @@ people up:
 - `Access-Control-Allow-Origin` must be a **single** value. A header echoing
   several (`*, volview.kitware.app`) is invalid and the browser rejects it — send
   either `*` or the one VolView origin.
-- The preflight must permit the auth header:
-  `Access-Control-Allow-Headers: authorization`. Attaching `Authorization`
-  forces a preflight, so a server that omits this passes anonymous requests but
-  rejects tokened ones.
+- The preflight must permit the auth header, and should permit `Range`, which
+  VolView sends to read DICOM pixels a part at a time:
+  `Access-Control-Allow-Headers: authorization, range`. Attaching
+  `Authorization` forces a preflight, so a server that omits `authorization`
+  passes anonymous requests but rejects tokened ones. Browsers that follow the
+  Fetch standard let a single byte range through without `range` being listed;
+  listing it does no harm and covers one that does not.
 
 Saving is **not** part of this scenario — a hosted client cannot save to the
 portal's origin (see [Remote save is same-origin only](#remote-save-is-same-origin-only)).

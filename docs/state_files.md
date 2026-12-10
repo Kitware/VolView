@@ -15,3 +15,5 @@ A `*.volview.json` file references data hosted on a server instead of including 
 - Drag and drop a state file onto VolView.
 - Click the **Load** (folder) icon in the toolbar and select a state file.
 - Open a link that includes a state file in the `urls` parameter, such as `?urls=[https://example.com/session.volview.json]`.
+
+In a scene saved by this version of VolView or later, if an image now loads with a different size, position or orientation than when the scene was saved, what was saved on it is not applied, and a notice lists it.
