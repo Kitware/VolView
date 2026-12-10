@@ -26,6 +26,7 @@ import {
   undefinedLengthUnknown,
   uniformRleFrame,
 } from './syntheticDicom';
+import { nativePixelDicom } from '../nativePixelDicom';
 
 const AXIAL = [1, 0, 0, 0, 1, 0] as const;
 
@@ -85,16 +86,26 @@ async function dropSlices({ page, volview, utils }: Kit, files: Uint8Array[]) {
   await utils.dropFiles(paths);
 }
 
-async function probeCenter(page: Page, view: Locator, expected: number) {
+/** Hovers the center of `view` and returns the probe's first value cell. */
+async function hoverCenter(page: Page, view: Locator) {
   const box = await view.locator('canvas').boundingBox();
   if (!box) throw new Error('The view has no canvas on screen');
   const x = Math.round(box.x + box.width / 2);
   const y = Math.round(box.y + box.height / 2);
   await page.mouse.move(x, y);
   await page.mouse.move(x + 1, y);
-  await expect(
-    page.locator('.probe-value-display .d-flex:first-child .text-right')
-  ).toHaveText(String(expected));
+  return page.locator('.probe-value-display .d-flex:first-child .text-right');
+}
+
+async function probeCenter(page: Page, view: Locator, expected: number) {
+  await expect(await hoverCenter(page, view)).toHaveText(String(expected));
+}
+
+/** The voxel value at the center of `view`, once the probe shows a number. */
+async function probeValue(page: Page, view: Locator) {
+  const value = await hoverCenter(page, view);
+  await expect(value).toHaveText(/^-?\d/);
+  return value.innerText();
 }
 
 async function axialView(page: Page, sliceCount: number) {
@@ -175,6 +186,22 @@ async function selectSlice(
   await expect(view.locator('.slice-label')).toHaveText(
     `Slice: ${index + 1}/${count}`
   );
+}
+
+/** Every slice's center value of the shown `count`-slice volume, in order. */
+async function probeEverySlice(
+  page: Page,
+  volview: VolViewPage,
+  count: number
+) {
+  const view = await axialView(page, count);
+  await volview.waitForLoadingIndicator(view);
+  const values = [];
+  for (let index = 0; index < count; index++) {
+    await selectSlice(page, view, index, count);
+    values.push(Number(await probeValue(page, view)));
+  }
+  return values;
 }
 
 async function expectOneWarning(
@@ -287,7 +314,7 @@ test.describe('Local DICOM import regressions', () => {
     expect(await volview.getNotificationsCount()).toBe(0);
   });
 
-  test('loads every frame of a series whose files each hold several frames', async ({
+  test('loads each multi-frame file of a series as its own volume, every frame in order', async ({
     page,
     volview,
     utils,
@@ -295,6 +322,11 @@ test.describe('Local DICOM import regressions', () => {
     const studyUid = newUid();
     const seriesUid = newUid();
     const frames = 3;
+    const valuesOf = (file: number) =>
+      Array.from(
+        { length: frames },
+        (_, frame) => (file * frames + frame + 1) * 10
+      );
     const files = [0, 1].map((file) =>
       buildSyntheticDicom({
         studyUid,
@@ -303,15 +335,72 @@ test.describe('Local DICOM import regressions', () => {
         instanceNumber: file + 1,
         imageOrientationPatient: AXIAL,
         imagePositionPatient: [0, 0, file * frames],
-        framePixelValues: Array.from(
-          { length: frames },
-          (_, frame) => (file * frames + frame + 1) * 10
-        ),
+        framePixelValues: valuesOf(file),
       })
     );
 
     await dropSlices({ page, volview, utils }, files);
     await volview.waitForVolumeCardSliceCounts([frames, frames]);
+    await volview.waitForViews();
+    const cards = page.locator('.volume-card');
+    const shown = [];
+    for (const index of [0, 1]) {
+      await cards.nth(index).click();
+      await expect(cards.nth(index)).toHaveClass(/volume-card-active/);
+      shown.push(await probeEverySlice(page, volview, frames));
+    }
+    expect(shown.sort((a, b) => a[0] - b[0])).toEqual([
+      valuesOf(0),
+      valuesOf(1),
+    ]);
+    expect(await volview.getNotificationsCount()).toBe(0);
+  });
+
+  test('joins the parts of a concatenation into one volume, every frame in order', async ({
+    page,
+    volview,
+    utils,
+  }) => {
+    // Two parts of one multi-frame object, frames 0-1 and 2-4 of the whole.
+    const parts = [
+      { offset: 0, zs: [0, 1] },
+      { offset: 2, zs: [2, 3, 4] },
+    ];
+    const files = parts.map(({ offset, zs }, index) =>
+      nativePixelDicom({
+        instance: index + 1,
+        frames: zs.length,
+        words: zs.flatMap((z) => Array(5 * 3).fill((z + 1) * 10)),
+        extra: [
+          {
+            tag: 0x00209161,
+            vr: 'UI',
+            value: '1.2.826.0.1.3680043.10.997.900',
+          },
+          { tag: 0x00209162, vr: 'US', value: [index + 1] },
+          { tag: 0x00209228, vr: 'UL', value: [offset] },
+          {
+            tag: 0x52009230,
+            vr: 'SQ',
+            value: zs.map((z) => [
+              {
+                tag: 0x00209113,
+                vr: 'SQ',
+                value: [[{ tag: 0x00200032, vr: 'DS', value: `0\\0\\${z}` }]],
+              },
+            ]),
+          },
+        ],
+      })
+    );
+
+    // The later part first, so file order cannot stand in for frame order.
+    await dropSlices({ page, volview, utils }, [...files].reverse());
+    await volview.waitForVolumeCardSliceCounts([5]);
+    await volview.waitForViews();
+    expect(await probeEverySlice(page, volview, 5)).toEqual([
+      10, 20, 30, 40, 50,
+    ]);
     expect(await volview.getNotificationsCount()).toBe(0);
   });
 
@@ -380,6 +469,46 @@ test.describe('Local DICOM import regressions', () => {
       'Slice spacing assumed',
       'placed 5 mm apart, their Slice Thickness'
     );
+  });
+
+  test('loads each image of a series that carries no geometry as its own image', async ({
+    page,
+    volview,
+    utils,
+  }) => {
+    const studyUid = newUid();
+    const seriesUid = newUid();
+    // Two radiographs of one series, the same size and placed nowhere, as a
+    // PA and a lateral view are.
+    const values = [100, 200];
+    const files = values.map((pixelValue, i) =>
+      buildSyntheticDicom({
+        studyUid,
+        seriesUid,
+        sopUid: newUid(),
+        instanceNumber: i + 1,
+        imageOrientationPatient: AXIAL,
+        imagePositionPatient: null,
+        rootGeometry: false,
+        modality: 'DX',
+        pixelValue,
+      })
+    );
+
+    await dropSlices({ page, volview, utils }, files);
+    await volview.waitForVolumeCardSliceCounts([1, 1]);
+    await volview.waitForViews();
+    const cards = page.locator('.volume-card');
+    const shown = [];
+    for (const index of [0, 1]) {
+      await cards.nth(index).click();
+      await expect(cards.nth(index)).toHaveClass(/volume-card-active/);
+      const view = await axialView(page, 1);
+      await volview.waitForLoadingIndicator(view);
+      shown.push(await probeValue(page, view));
+    }
+    expect(shown.sort()).toEqual(values.map(String));
+    expect(await volview.getNotificationsCount()).toBe(0);
   });
 
   test('loads an OCT whose frames carry no positions without a warning', async ({

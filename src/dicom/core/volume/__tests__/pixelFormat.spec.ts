@@ -264,6 +264,29 @@ describe('getVolumeBufferType', () => {
     ).toBe(Uint16Array);
   });
 
+  it('holds a later instance whose rescale goes negative where the first stays unsigned', () => {
+    const unsigned12 = format({
+      [Tags.BitsStored]: '12',
+      [Tags.PixelRepresentation]: '0',
+    });
+    // The two files of the MR series in Kitware/VolView#756.
+    const issueFirst = format({
+      [Tags.BitsStored]: '12',
+      [Tags.PixelRepresentation]: '0',
+      [Tags.RescaleSlope]: '1.48840048840048',
+      [Tags.RescaleIntercept]: '0',
+    });
+    const issueSecond = format({
+      [Tags.BitsStored]: '12',
+      [Tags.PixelRepresentation]: '0',
+      [Tags.RescaleSlope]: '2.606105006105',
+      [Tags.RescaleIntercept]: '-5336',
+    });
+
+    expect(getVolumeBufferType([unsigned12, RESCALED_CT])).toBe(Int16Array);
+    expect(getVolumeBufferType([issueFirst, issueSecond])).toBe(Float32Array);
+  });
+
   it('chooses one type that represents every instance in the volume', () => {
     expect(getVolumeBufferType([UNSIGNED_8, UNSIGNED_16])).toBe(Uint16Array);
     expect(getVolumeBufferType([UNSIGNED_16, PUBLIC_DSC])).toBe(Float32Array);
