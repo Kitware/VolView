@@ -275,15 +275,45 @@ const parsedValues = (rawValues: unknown): ParsedValue[] =>
 const groupOf = (tag: string) => Number.parseInt(tag.slice(0, 4), 16);
 const elementOf = (tag: string) => Number.parseInt(tag.slice(4), 16);
 
-const parsedElement = (element: DicomElement): ParsedElement => {
+const WORD_WIDTHS: Record<string, number> = {
+  OW: 2,
+  OL: 4,
+  OF: 4,
+  OD: 8,
+  OV: 8,
+};
+
+/**
+ * dcmjs 1.x swaps the words of a big endian OW, OL, OF, OD or OV value to
+ * little endian as it reads. The consumers here read the bytes as the file
+ * wrote them, so the swap is undone.
+ */
+const fileByteOrder = (values: ParsedValue[], width: number) =>
+  values.map((value) => {
+    if (!(value instanceof Uint8Array)) return value;
+    const bytes = value.slice();
+    for (let i = 0; i + width <= bytes.length; i += width)
+      bytes.subarray(i, i + width).reverse();
+    return bytes;
+  });
+
+const parsedElement = (
+  element: DicomElement,
+  syntax: string
+): ParsedElement => {
   const tag = element.tag.toCleanString();
   const vr = element.vr === 0 ? '' : element.vr.type;
+  const values = parsedValues(element.rawValues);
+  const width = WORD_WIDTHS[vr];
   return {
     tag,
     group: groupOf(tag),
     element: elementOf(tag),
     vr,
-    values: parsedValues(element.rawValues),
+    values:
+      width && syntax === EXPLICIT_VR_BIG_ENDIAN
+        ? fileByteOrder(values, width)
+        : values,
   };
 };
 
@@ -467,6 +497,47 @@ const assertValueFits = (
     );
 };
 
+/**
+ * A defined-length explicit UN value is opaque bytes. dcmjs 1.x reads one
+ * that starts with an item tag as a sequence, which shows as junk and can run
+ * past the value's length, so it is taken as bytes here, as dcmjs 0.x did.
+ */
+const opaqueUnknown = (
+  dataSet: DicomReadStream,
+  head: ElementHead,
+  stopAtPixelData: boolean
+): ParsedElement | undefined => {
+  const { group, element, vr, length, valueStart } = head;
+  const tag = tagKey(group, element);
+  if (vr !== 'UN' || length === UNDEFINED_LENGTH) return undefined;
+  if (stopAtPixelData && tag === PIXEL_DATA) return undefined;
+  const value = new Uint8Array(dataSet.slice(valueStart, valueStart + length));
+  dataSet.offset = valueStart + length;
+  return { tag, group, element, vr, values: [value] };
+};
+
+const readOptions = (stopAtPixelData: boolean) =>
+  stopAtPixelData ? READ_OPTIONS : { forceStoreRaw: true };
+
+const readWithDcmjs = (
+  dataSet: DicomReadStream,
+  syntax: string,
+  head: ElementHead,
+  stopAtPixelData: boolean
+) => {
+  const element = DicomMessage._readTag(
+    dataSet,
+    syntax,
+    readOptions(stopAtPixelData)
+  );
+  const done = stopAtPixelData && element.tag.toCleanString() === PIXEL_DATA;
+  if (done || element.vr === 0) return { element: undefined, done };
+  const parsed = parsedElement(element, syntax);
+  // dcmjs reads an empty fixed-size number as its default of 0.
+  const values = head.length === 0 ? [] : parsed.values;
+  return { element: { ...parsed, values }, done };
+};
+
 const readNextElement = (
   dataSet: DicomReadStream,
   syntax: string,
@@ -479,18 +550,9 @@ const readNextElement = (
   if (sequence)
     return { element: readSequence(dataSet, syntax, sequence), done: false };
   assertValueFits(dataSet, head, stopAtPixelData);
-
-  const element = DicomMessage._readTag(
-    dataSet,
-    syntax,
-    stopAtPixelData ? READ_OPTIONS : { forceStoreRaw: true }
-  );
-  const done = stopAtPixelData && element.tag.toCleanString() === PIXEL_DATA;
-  if (done || element.vr === 0) return { element: undefined, done };
-  const parsed = parsedElement(element);
-  // dcmjs reads an empty fixed-size number as its default of 0.
-  const values = head.length === 0 ? [] : parsed.values;
-  return { element: { ...parsed, values }, done };
+  const opaque = opaqueUnknown(dataSet, head, stopAtPixelData);
+  if (opaque) return { element: opaque, done: false };
+  return readWithDcmjs(dataSet, syntax, head, stopAtPixelData);
 };
 
 const readElements = (

@@ -406,6 +406,26 @@ describe('lenient headers with standards-defined values', () => {
     expect(getFrameTag(dataset, '00280030')).toBe('0.5\\0.75');
   });
 
+  it('keeps a defined-length private UN that starts like a sequence as bytes', () => {
+    const value = sequenceItem(rawElement(0x0009, 0x1011, 'LO', utf8('AB')));
+    const elements = parseDicomElements(
+      part10File(
+        '1.2.840.10008.5.1.4.1.1.4',
+        '1.2.3',
+        '1.2.840.10008.1.2.1',
+        concatBytes([
+          rawElement(0x0009, 0x0010, 'LO', utf8('ACME')),
+          rawElement(0x0009, 0x1010, 'UN', value),
+          rawElement(0x0010, 0x0020, 'LO', utf8('ID01')),
+        ])
+      )
+    );
+    const unknown = elements.find(({ tag }) => tag === '00091010');
+    expect(unknown?.vr).toBe('UN');
+    expect(unknown?.values).toEqual([value]);
+    expect(elements.find(({ tag }) => tag === '00100020')).toBeDefined();
+  });
+
   it('starts undeclared escape runs in the first declared repertoire', () => {
     const dataset = readDicomDataset(
       buildSlice({

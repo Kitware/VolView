@@ -4,9 +4,7 @@ VolView's DICOM module (src/dicom) ships the packages below in its
 production build. Each entry names the package, the library it builds and
 the exact version, its license, its copyright lines and the full license
 text, copied from the package as installed or from the source the package
-was built from. Code that a package's build copied in from its own build
-tools (dcmjs's Babel helpers) is listed at the version its lockfile names,
-with the license text of that published version.
+was built from.
 
 This software is based in part on the work of the Independent JPEG Group.
 
@@ -749,14 +747,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ==============================================================================
-dcmjs 0.52.3 (DICOM data set parsing)
+@dcmjs-org/dcmjs 1.1.1 and @dcmjs-org/core 1.1.1 (DICOM data set parsing)
 ==============================================================================
-Source: https://github.com/dcmjs-org/dcmjs
+Source: https://github.com/dcmjs-org/dcmjs (both packages)
 License: MIT
 Copyright: Copyright (c) 2017 Steve Pieper
 
 ------------------------------------------------------------------------------
-License.txt (from the npm package)
+License.txt (from the npm packages, identical in both)
 ------------------------------------------------------------------------------
 
 
@@ -783,7 +781,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-pako 2.1.0 (inflating Deflated Explicit VR Little Endian), bundled in dcmjs's build
+pako 2.1.0 (inflating Deflated Explicit VR Little Endian), bundled in the dcmjs build
 ==============================================================================
 Source: https://github.com/nodeca/pako
 License: (MIT AND Zlib)
@@ -841,7 +839,7 @@ Zlib notice, from the head of lib/zlib/inflate.js in the npm package
 // 3. This notice may not be removed or altered from any source distribution.
 
 ==============================================================================
-loglevel 1.9.2 (logging), bundled in dcmjs's build
+loglevel 1.9.2 (logging), bundled in the dcmjs build
 ==============================================================================
 Source: https://github.com/pimterry/loglevel
 License: MIT
@@ -873,266 +871,6 @@ HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
 WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
-
-==============================================================================
-lodash.clonedeep 4.5.0, bundled in dcmjs's build
-==============================================================================
-Source: https://github.com/lodash/lodash
-License: MIT
-Copyright: Copyright jQuery Foundation and other contributors <https://jquery.org/>
-
-------------------------------------------------------------------------------
-LICENSE (from the npm package)
-------------------------------------------------------------------------------
-
-Copyright jQuery Foundation and other contributors <https://jquery.org/>
-
-Based on Underscore.js, copyright Jeremy Ashkenas,
-DocumentCloud and Investigative Reporters & Editors <http://underscorejs.org/>
-
-This software consists of voluntary contributions made by many
-individuals. For exact contribution history, see the revision history
-available at https://github.com/lodash/lodash
-
-The following license applies to all parts of this software except as
-documented below:
-
-====
-
-Permission is hereby granted, free of charge, to any person obtaining
-a copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
-
-The above copyright notice and this permission notice shall be
-included in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
-EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
-NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
-LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
-WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-====
-
-Copyright and related rights for sample code are waived via CC0. Sample
-code is defined as all source code displayed within the prose of the
-documentation.
-
-CC0: http://creativecommons.org/publicdomain/zero/1.0/
-
-====
-
-Files located in the node_modules and vendor directories are externally
-maintained libraries used by this software which have their own
-licenses; we recommend you read them, as their terms may differ from the
-terms above.
-
-==============================================================================
-ndarray 1.0.19, bundled in dcmjs's build
-==============================================================================
-Source: https://github.com/mikolalysenko/ndarray
-License: MIT
-Copyright: Copyright (c) 2013-2016 Mikola Lysenko
-
-------------------------------------------------------------------------------
-LICENSE (from the npm package)
-------------------------------------------------------------------------------
-
-
-The MIT License (MIT)
-
-Copyright (c) 2013-2016 Mikola Lysenko
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in
-all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-THE SOFTWARE.
-
-==============================================================================
-iota-array 1.0.0, bundled in dcmjs's build (through ndarray)
-==============================================================================
-Source: https://github.com/mikolalysenko/iota-array
-License: MIT
-Copyright: Copyright (c) 2013 Mikola Lysenko
-
-------------------------------------------------------------------------------
-LICENSE (from the npm package)
-------------------------------------------------------------------------------
-
-
-The MIT License (MIT)
-
-Copyright (c) 2013 Mikola Lysenko
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in
-all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-THE SOFTWARE.
-
-==============================================================================
-is-buffer 1.1.6, bundled in dcmjs's build (through ndarray)
-==============================================================================
-Source: https://github.com/feross/is-buffer
-License: MIT
-Copyright: Copyright (c) Feross Aboukhadijeh
-
-------------------------------------------------------------------------------
-LICENSE (from the npm package)
-------------------------------------------------------------------------------
-
-The MIT License (MIT)
-
-Copyright (c) Feross Aboukhadijeh
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in
-all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-THE SOFTWARE.
-
-==============================================================================
-gl-matrix 3.4.4 (vec3 only), bundled in dcmjs's build
-==============================================================================
-Source: https://github.com/toji/gl-matrix
-License: MIT
-Copyright: Copyright (c) 2015-2025, Brandon Jones, Colin MacKenzie IV.
-
-------------------------------------------------------------------------------
-LICENSE.md (from the npm package)
-------------------------------------------------------------------------------
-
-Copyright (c) 2015-2025, Brandon Jones, Colin MacKenzie IV.
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in
-all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-THE SOFTWARE.
-
-==============================================================================
-Babel helpers from @babel/helpers 7.23.8 (class, async and iteration helpers), bundled in dcmjs's build
-==============================================================================
-Source: https://github.com/babel/babel/tree/v7.23.8/packages/babel-helpers
-Version: from dcmjs's pnpm-lock.yaml at tag v0.52.3, where @babel/core 7.23.7 resolves @babel/helpers 7.23.8. dcmjs builds with @rollup/plugin-babel and babelHelpers: "bundled", so the helpers are copied into its build rather than imported from @babel/runtime-corejs3.
-License: MIT
-Copyright: Copyright (c) 2014-present Sebastian McKenzie and other contributors
-
-------------------------------------------------------------------------------
-LICENSE (from the npm package @babel/helpers 7.23.8)
-------------------------------------------------------------------------------
-
-MIT License
-
-Copyright (c) 2014-present Sebastian McKenzie and other contributors
-
-Permission is hereby granted, free of charge, to any person obtaining
-a copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
-
-The above copyright notice and this permission notice shall be
-included in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
-EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
-NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
-LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
-WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-==============================================================================
-regenerator-runtime 0.14.0 (generator and async function runtime), bundled in dcmjs's build through the Babel helpers above
-==============================================================================
-Source: https://github.com/facebook/regenerator/tree/main/packages/runtime
-Version: @babel/helpers 7.23.8 generates its regeneratorRuntime helper from regenerator-runtime ^0.14.0, which Babel's yarn.lock at tag v7.23.8 resolves to 0.14.0. The helper carries the notice "regenerator-runtime -- Copyright (c) 2014-present, Facebook, Inc. -- license (MIT)".
-License: MIT
-Copyright: Copyright (c) 2014-present, Facebook, Inc.
-
-------------------------------------------------------------------------------
-LICENSE (from the npm package regenerator-runtime 0.14.0)
-------------------------------------------------------------------------------
-
-MIT License
-
-Copyright (c) 2014-present, Facebook, Inc.
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
 
 ==============================================================================
 comlink 4.4.2 (calls between the page and the DICOM workers)
