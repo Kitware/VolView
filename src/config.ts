@@ -125,6 +125,9 @@ export const SAMPLE_DATA: SampleDataset[] = [
       'MRA from Patient Contributed Image Repository. Click application help icon "(?)" for more info. (15 MB)',
     url: 'https://data.kitware.com/api/v1/item/6352a2b311dab8142820a33b/download',
     image: MRAHeadThumbnail,
+    defaults: {
+      colorPreset: 'CT-Coronary-Arteries-2',
+    },
   },
   {
     name: 'MRI PROSTATEx',
