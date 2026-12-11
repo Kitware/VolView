@@ -10,7 +10,7 @@ import { useNarrowPane } from '@/src/composables/useNarrowPane';
 
 // The narrowest pane, in pixels, that fits the select, View actions and move
 // handle on one row.
-const FULL_ROW_PANE_WIDTH = 176;
+const FULL_ROW_PANE_WIDTH = 180;
 
 const props = withDefaults(
   defineProps<{
@@ -73,6 +73,8 @@ function updateView(newViewName: string) {
       density="compact"
       hide-details
       variant="solo"
+      flat
+      bg-color="transparent"
       class="pointer-events-all view-type-select"
       aria-label="View type"
     >
@@ -106,11 +108,12 @@ function updateView(newViewName: string) {
 </template>
 
 <style scoped>
+/* Not inline-flex: an inline box adds descender space below the row. */
 .view-controls {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 2px;
+  gap: 4px;
 }
 .view-type-select {
   width: 90px;
@@ -118,25 +121,32 @@ function updateView(newViewName: string) {
   max-width: 90px;
   font-size: 0.8125rem;
   margin-left: auto;
-  color: rgb(var(--v-theme-on-surface));
-  text-shadow: none;
+  color: white;
   letter-spacing: normal;
 }
 
 .view-type-select :deep(.v-field__input) {
-  padding: 0 4px;
+  padding: 0;
   min-height: 20px;
-  text-align: right;
   font-size: 0.8125rem;
 }
 
 .view-type-select :deep(.v-field) {
   min-height: 20px;
+  padding-inline: 6px 2px;
+  border: 1px solid rgba(255, 255, 255, 0.4);
+  border-radius: 4px;
+  box-shadow:
+    0 0 1px black,
+    inset 0 0 1px black;
+}
+
+.view-type-select :deep(.v-field:hover) {
+  border-color: rgba(255, 255, 255, 0.7);
 }
 
 .view-type-select :deep(.v-field__append-inner) {
   padding-top: 0;
-  padding-right: 2px;
 }
 
 .view-type-select :deep(.v-input__control) {

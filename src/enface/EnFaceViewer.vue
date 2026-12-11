@@ -230,7 +230,11 @@ watch(
     <EnFaceStatus :message="stateMessage" :ready="projectionReady" />
     <ViewOverlayGrid class="overlay-no-events view-annotations">
       <template #top-left>
-        <div class="annotation-cell" @click.stop @dblclick.stop>
+        <div
+          class="annotation-cell reset-camera-cell"
+          @click.stop
+          @dblclick.stop
+        >
           <ReasonedAction
             class="pointer-events-all"
             :reason="
@@ -256,7 +260,7 @@ watch(
               >
             </v-btn>
           </ReasonedAction>
-          <span class="ml-3">{{ currentImageMetadata.name }}</span>
+          <span>{{ currentImageMetadata.name }}</span>
         </div>
       </template>
       <template #top-right
@@ -264,7 +268,11 @@ watch(
           <VolumeInfoButton :image-id="currentImageID" /></div
       ></template>
       <template #bottom-right>
-        <div class="annotation-cell corner-controls" @click.stop @dblclick.stop>
+        <div
+          class="annotation-cell view-controls-cell corner-controls"
+          @click.stop
+          @dblclick.stop
+        >
           <v-menu
             :close-on-content-click="false"
             location="top end"
@@ -295,7 +303,7 @@ watch(
             class="ml-0"
             :view-id="viewId"
             :image-id="currentImageID"
-            :beside-width="34"
+            :beside-width="36"
           />
         </div>
       </template>
@@ -330,6 +338,6 @@ watch(
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 2px;
+  gap: 4px;
 }
 </style>

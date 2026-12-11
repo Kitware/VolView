@@ -12,7 +12,7 @@ import PlayControls from '@/src/components/PlayControls.vue';
 
 // The narrowest pane, in pixels, that fits the labeled play controls, View
 // actions and move handle on one row.
-const FULL_ROW_PANE_WIDTH = 176;
+const FULL_ROW_PANE_WIDTH = 184;
 
 type Props = {
   viewId: string;
@@ -53,7 +53,7 @@ const compact = useNarrowPane(controls, FULL_ROW_PANE_WIDTH);
     <template #bottom-right>
       <div
         ref="controls"
-        class="annotation-cell d-flex align-center justify-end"
+        class="annotation-cell view-controls-cell d-flex align-center justify-end ga-1"
         @click.stop
         @dblclick.stop
       >

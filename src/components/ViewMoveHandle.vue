@@ -39,7 +39,7 @@ function start(event: PointerEvent) {
       @click.stop
       @dblclick.stop
     >
-      <v-icon size="small" icon="mdi-drag" />
+      <v-icon size="small" icon="mdi-drag-vertical" />
     </v-btn>
   </ReasonedAction>
 </template>

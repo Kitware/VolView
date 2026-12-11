@@ -83,7 +83,7 @@ const isLockedOrientationView = computed(() =>
     <template #bottom-right>
       <div
         v-if="imageId && !isLockedOrientationView"
-        class="annotation-cell"
+        class="annotation-cell view-controls-cell"
         @click.stop
       >
         <ViewTypeSwitcher :view-id="viewId" :image-id="imageId" />

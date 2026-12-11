@@ -47,7 +47,7 @@
     </div>
     <view-overlay-grid class="overlay-no-events view-annotations">
       <template #bottom-right>
-        <div class="annotation-cell" @click.stop>
+        <div class="annotation-cell view-controls-cell" @click.stop>
           <ViewTypeSwitcher
             v-if="currentImageID"
             :view-id="viewId"

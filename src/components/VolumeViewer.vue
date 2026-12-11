@@ -29,7 +29,7 @@
       </div>
       <view-overlay-grid class="overlay-no-events view-annotations">
         <template v-slot:top-left>
-          <div class="annotation-cell">
+          <div class="annotation-cell reset-camera-cell">
             <v-btn
               class="pointer-events-all"
               color="white"
@@ -49,7 +49,7 @@
                 Reset Camera
               </v-tooltip>
             </v-btn>
-            <span class="ml-3">{{ currentImageMetadata.name }}</span>
+            <span>{{ currentImageMetadata.name }}</span>
           </div>
         </template>
         <template #top-right>
@@ -58,7 +58,7 @@
           </div>
         </template>
         <template #bottom-right>
-          <div class="annotation-cell" @click.stop>
+          <div class="annotation-cell view-controls-cell" @click.stop>
             <ViewTypeSwitcher
               v-if="currentImageID"
               :view-id="viewId"
