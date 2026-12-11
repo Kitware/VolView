@@ -114,7 +114,7 @@
   },
   "gitHooks": {
     "pre-commit": "lint-staged && node scripts/checks/check.mjs",
-    "commit-msg": "commitlint --edit $1"
+    "commit-msg": "commitlint --edit"
   },
   "lint-staged": {
     "*.{js,jsx,ts,tsx,vue,mjs}": [
