@@ -27,16 +27,19 @@ const dicomInfo = computed(
     max-width="300px"
   >
     <template v-slot:activator="{ props }">
-      <v-icon
+      <v-btn
         v-bind="props"
+        icon
+        size="x-small"
+        variant="text"
         color="white"
-        size="medium"
         class="pointer-events-all volume-info-trigger"
+        aria-label="Image info"
         data-testid="view-info-button"
         @click.stop="dataBrowserStore.infoImageID = imageId"
       >
-        mdi-information
-      </v-icon>
+        <v-icon size="small" icon="mdi-information-outline" />
+      </v-btn>
     </template>
     <v-list v-if="dicomInfo" class="dicom-info-menu">
       <v-list-item>
@@ -79,7 +82,11 @@ const dicomInfo = computed(
   user-select: text;
 }
 
+/* Keeps the glyph at the cell's 4px inset from the view edge. */
 .volume-info-trigger {
+  width: 20px;
+  height: 20px;
+  margin: -4px;
   text-shadow: none;
   letter-spacing: normal;
 }

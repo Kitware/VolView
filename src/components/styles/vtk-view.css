@@ -85,6 +85,27 @@
   white-space: nowrap;
 }
 
+/* Keeps white icons legible over bright image regions. */
+.view-annotations :deep(.v-icon) {
+  filter: drop-shadow(0 0 1px black) drop-shadow(0 0 1px black);
+}
+
+/* Puts the reset camera icon and image name where the slice views' slider
+   column puts them, so they hold still when the view type changes. */
+.reset-camera-cell {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding-left: 2px;
+}
+
+/* Offsets the padding icon buttons carry around their glyphs. */
+.view-controls-cell {
+  position: relative;
+  top: 6px;
+  left: 6px;
+}
+
 .view-control-icon {
   text-shadow: none;
   letter-spacing: normal;
