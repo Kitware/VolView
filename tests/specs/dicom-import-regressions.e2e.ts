@@ -26,7 +26,7 @@ import {
   undefinedLengthUnknown,
   uniformRleFrame,
 } from './syntheticDicom';
-import { nativePixelDicom } from '../nativePixelDicom';
+import { concatenationElements, nativePixelDicom } from '../nativePixelDicom';
 
 const AXIAL = [1, 0, 0, 0, 1, 0] as const;
 
@@ -204,6 +204,18 @@ async function probeEverySlice(
   return values;
 }
 
+/** Shows each volume card in turn and returns what `read` finds for it. */
+async function readEachCard<T>(page: Page, read: () => Promise<T>) {
+  const cards = page.locator('.volume-card');
+  const results: T[] = [];
+  for (let index = 0; index < (await cards.count()); index++) {
+    await cards.nth(index).click();
+    await expect(cards.nth(index)).toHaveClass(/volume-card-active/);
+    results.push(await read());
+  }
+  return results;
+}
+
 async function expectOneWarning(
   page: Page,
   volview: VolViewPage,
@@ -342,13 +354,9 @@ test.describe('Local DICOM import regressions', () => {
     await dropSlices({ page, volview, utils }, files);
     await volview.waitForVolumeCardSliceCounts([frames, frames]);
     await volview.waitForViews();
-    const cards = page.locator('.volume-card');
-    const shown = [];
-    for (const index of [0, 1]) {
-      await cards.nth(index).click();
-      await expect(cards.nth(index)).toHaveClass(/volume-card-active/);
-      shown.push(await probeEverySlice(page, volview, frames));
-    }
+    const shown = await readEachCard(page, () =>
+      probeEverySlice(page, volview, frames)
+    );
     expect(shown.sort((a, b) => a[0] - b[0])).toEqual([
       valuesOf(0),
       valuesOf(1),
@@ -371,26 +379,7 @@ test.describe('Local DICOM import regressions', () => {
         instance: index + 1,
         frames: zs.length,
         words: zs.flatMap((z) => Array(5 * 3).fill((z + 1) * 10)),
-        extra: [
-          {
-            tag: 0x00209161,
-            vr: 'UI',
-            value: '1.2.826.0.1.3680043.10.997.900',
-          },
-          { tag: 0x00209162, vr: 'US', value: [index + 1] },
-          { tag: 0x00209228, vr: 'UL', value: [offset] },
-          {
-            tag: 0x52009230,
-            vr: 'SQ',
-            value: zs.map((z) => [
-              {
-                tag: 0x00209113,
-                vr: 'SQ',
-                value: [[{ tag: 0x00200032, vr: 'DS', value: `0\\0\\${z}` }]],
-              },
-            ]),
-          },
-        ],
+        extra: concatenationElements(index + 1, offset, zs),
       })
     );
 
@@ -498,15 +487,11 @@ test.describe('Local DICOM import regressions', () => {
     await dropSlices({ page, volview, utils }, files);
     await volview.waitForVolumeCardSliceCounts([1, 1]);
     await volview.waitForViews();
-    const cards = page.locator('.volume-card');
-    const shown = [];
-    for (const index of [0, 1]) {
-      await cards.nth(index).click();
-      await expect(cards.nth(index)).toHaveClass(/volume-card-active/);
+    const shown = await readEachCard(page, async () => {
       const view = await axialView(page, 1);
       await volview.waitForLoadingIndicator(view);
-      shown.push(await probeValue(page, view));
-    }
+      return probeValue(page, view);
+    });
     expect(shown.sort()).toEqual(values.map(String));
     expect(await volview.getNotificationsCount()).toBe(0);
   });

@@ -30,6 +30,7 @@ import {
 import { nextTask } from '../../utils';
 import { allocated, inPlaceLanes, nativeRuntime } from './volumeFixture';
 import {
+  concatenationElements,
   EXPLICIT_BE,
   EXPLICIT_LE,
   nativePixelDicom,
@@ -1148,22 +1149,7 @@ const concatenationPart = (instance: number, offset: number, zs: number[]) => {
       frames: zs.length,
       words,
       instance,
-      extra: [
-        { tag: 0x00209161, vr: 'UI', value: '1.2.826.0.1.3680043.10.997.900' },
-        { tag: 0x00209162, vr: 'US', value: [instance] },
-        { tag: 0x00209228, vr: 'UL', value: [offset] },
-        {
-          tag: 0x52009230,
-          vr: 'SQ',
-          value: zs.map((z) => [
-            {
-              tag: 0x00209113,
-              vr: 'SQ',
-              value: [[{ tag: 0x00200032, vr: 'DS', value: `0\\0\\${z}` }]],
-            },
-          ]),
-        },
-      ],
+      extra: concatenationElements(instance, offset, zs),
     }),
   };
 };
