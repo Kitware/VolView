@@ -185,6 +185,32 @@ const frameRescaleGroups = (
   ]),
 });
 
+/**
+ * The elements that make an instance part `number` of a concatenation whose
+ * frames sit at `zs`, the first of them frame `offset` of the whole.
+ */
+export const concatenationElements = (
+  number: number,
+  offset: number,
+  zs: readonly number[],
+  uid = '1.2.826.0.1.3680043.10.997.900'
+): DataElement[] => [
+  { tag: 0x00209161, vr: 'UI', value: uid },
+  { tag: 0x00209162, vr: 'US', value: [number] },
+  { tag: 0x00209228, vr: 'UL', value: [offset] },
+  {
+    tag: 0x52009230,
+    vr: 'SQ',
+    value: zs.map((z) => [
+      {
+        tag: 0x00209113,
+        vr: 'SQ',
+        value: [[{ tag: 0x00200032, vr: 'DS', value: `0\\0\\${z}` }]],
+      },
+    ]),
+  },
+];
+
 export function nativePixelDicom(options: NativePixelOptions = {}) {
   const {
     transferSyntaxUid = EXPLICIT_LE,
