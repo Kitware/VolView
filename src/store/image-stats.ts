@@ -49,6 +49,8 @@ function getAllComponentRange(scalars: vtkDataArray) {
   return { min, max };
 }
 
+const HISTOGRAM_CHUNK_LENGTH = 1 << 22;
+
 async function computeAutoRangeValues(imageData: vtkImageData) {
   const scalars = imageData.getPointData()?.getScalars();
   if (!scalars) {
@@ -62,12 +64,29 @@ async function computeAutoRangeValues(imageData: vtkImageData) {
     { type: 'module' }
   );
   const remote = Comlink.wrap<HistogramWorker>(worker);
-  const hist = await remote
-    .histogram(scalarData, [min, max], WL_HIST_BINS)
-    .finally(() => {
-      remote[Comlink.releaseProxy]();
-      worker.terminate();
-    });
+  const hist = new Array<number>(WL_HIST_BINS).fill(0);
+  try {
+    // One chunk in flight bounds the copy; a clone of the whole volume can
+    // exhaust memory.
+    for (
+      let start = 0;
+      start < scalarData.length;
+      start += HISTOGRAM_CHUNK_LENGTH
+    ) {
+      const chunk = scalarData.slice(start, start + HISTOGRAM_CHUNK_LENGTH);
+      const counts = await remote.histogram(
+        Comlink.transfer(chunk, [chunk.buffer]),
+        [min, max],
+        WL_HIST_BINS
+      );
+      counts.forEach((count, bin) => {
+        hist[bin] += count;
+      });
+    }
+  } finally {
+    remote[Comlink.releaseProxy]();
+    worker.terminate();
+  }
 
   return histogramWindowRanges(hist, [min, max]);
 }
