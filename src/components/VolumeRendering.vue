@@ -21,10 +21,15 @@ import { useResizeObserver } from '@/src/composables/useResizeObserver';
 import { useCurrentImage } from '@/src/composables/useCurrentImage';
 import useVolumeColoringStore from '@/src/store/view-configs/volume-coloring';
 import { mappingRangeSliders } from '@/src/utils/mappingRangeSliders';
-import { getShiftedOpacityFromPreset } from '@/src/utils/vtk-helpers';
+import {
+  getAllComponentRange,
+  getShiftedOpacityFromPreset,
+} from '@/src/utils/vtk-helpers';
+import { strideSample } from '@/src/utils/histogram';
 
 const WIDGET_WIDTH = 250;
 const WIDGET_HEIGHT = 150;
+const HISTOGRAM_SAMPLE_LIMIT = 1 << 20;
 
 export default defineComponent({
   name: 'VolumeRendering',
@@ -186,8 +191,11 @@ export default defineComponent({
       (image) => {
         if (image) {
           const scalars = image.getPointData().getScalars();
-          // TODO(fli): setDataArray() re-computes the data range unnecessarily
-          pwfWidget.setDataArray(scalars.getData());
+          const { min, max } = getAllComponentRange(scalars);
+          // The widget copies its input into workers just to draw a backdrop.
+          pwfWidget.setDataArray(
+            strideSample(scalars.getData(), [min, max], HISTOGRAM_SAMPLE_LIMIT)
+          );
           pwfWidget.render();
         }
       },

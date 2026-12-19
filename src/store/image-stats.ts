@@ -9,10 +9,10 @@ import {
   type EffectScope,
 } from 'vue';
 import * as Comlink from 'comlink';
-import vtkDataArray from '@kitware/vtk.js/Common/Core/DataArray';
 import vtkImageData from '@kitware/vtk.js/Common/DataModel/ImageData';
 import { useVtkComputed } from '@/src/core/vtk/useVtkComputed';
 import { WL_HIST_BINS } from '@/src/constants';
+import { getAllComponentRange } from '@/src/utils/vtk-helpers';
 import { histogramWindowRanges } from '@/src/utils/histogram';
 import { HistogramWorker } from '@/src/utils/histogram.worker';
 import { Maybe } from '@/src/types';
@@ -27,27 +27,6 @@ export type ImageStats = {
   scalarMax: number;
   autoRangeValues?: Record<string, [number, number]>;
 };
-
-function getRangesWithCache(scalars: vtkDataArray) {
-  const numberOfComponents = scalars.getNumberOfComponents();
-  return Array.from({ length: numberOfComponents }, (_, i) => {
-    const [min, max] = scalars.getRange(i);
-    return { min, max };
-  });
-}
-
-function getAllComponentRange(scalars: vtkDataArray) {
-  const ranges = getRangesWithCache(scalars);
-
-  const min = ranges
-    .map((range) => range.min)
-    .reduce((acc, val) => Math.min(acc, val), Infinity);
-  const max = ranges
-    .map((range) => range.max)
-    .reduce((acc, val) => Math.max(acc, val), -Infinity);
-
-  return { min, max };
-}
 
 const HISTOGRAM_CHUNK_LENGTH = 1 << 22;
 

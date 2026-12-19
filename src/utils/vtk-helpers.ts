@@ -13,6 +13,7 @@ import {
 } from '@/src/types/views';
 import vtkFieldData from '@kitware/vtk.js/Common/DataModel/DataSetAttributes/FieldData';
 import vtkImageData from '@kitware/vtk.js/Common/DataModel/ImageData';
+import type vtkDataArray from '@kitware/vtk.js/Common/Core/DataArray';
 import { Maybe } from '@/src/types';
 
 export function computeWorldToDisplay(
@@ -305,4 +306,26 @@ export function shallowCopyImageData(image: vtkImageData) {
   copy.setDirection(image.getDirection());
   copy.getPointData().setScalars(image.getPointData().getScalars());
   return copy;
+}
+
+function getRangesWithCache(scalars: vtkDataArray) {
+  const numberOfComponents = scalars.getNumberOfComponents();
+  return Array.from({ length: numberOfComponents }, (_, i) => {
+    const [min, max] = scalars.getRange(i);
+    return { min, max };
+  });
+}
+
+/** The smallest and largest value across every component. */
+export function getAllComponentRange(scalars: vtkDataArray) {
+  const ranges = getRangesWithCache(scalars);
+
+  const min = ranges
+    .map((range) => range.min)
+    .reduce((acc, val) => Math.min(acc, val), Infinity);
+  const max = ranges
+    .map((range) => range.max)
+    .reduce((acc, val) => Math.max(acc, val), -Infinity);
+
+  return { min, max };
 }

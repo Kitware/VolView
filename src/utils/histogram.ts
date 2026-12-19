@@ -1,3 +1,4 @@
+import type { TypedArray } from '@kitware/vtk.js/types';
 import { WLAutoRanges } from '@/src/constants';
 
 /** Bins span [min, max + 1), so integer intensities fill whole bins. */
@@ -21,6 +22,28 @@ export function histogram(
     hist[bin] += 1;
   }
   return hist;
+}
+
+/**
+ * About `limit` evenly strided values of `data`, followed by the data's
+ * extremes so the sample spans the same range.
+ */
+export function strideSample(
+  data: TypedArray,
+  [min, max]: readonly number[],
+  limit: number
+) {
+  if (data.length <= limit) return data;
+  // An odd stride keeps power-of-two widths from sampling a single column.
+  const stride = Math.ceil(data.length / limit) | 1;
+  const count = Math.ceil(data.length / stride);
+  const Constructor = data.constructor as new (length: number) => TypedArray;
+  const sample = new Constructor(count + 2);
+  for (let index = 0; index < count; index += 1)
+    sample[index] = data[index * stride];
+  sample[count] = min;
+  sample[count + 1] = max;
+  return sample;
 }
 
 /** Exact full range with percentile bounds expanded to their histogram bins. */
