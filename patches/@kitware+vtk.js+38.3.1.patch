@@ -1,8 +1,8 @@
 diff --git a/node_modules/@kitware/vtk.js/Rendering/OpenGL/ImageResliceMapper.js b/node_modules/@kitware/vtk.js/Rendering/OpenGL/ImageResliceMapper.js
-index ae75632..80258f4 100644
+index e5496ed..9a97a40 100644
 --- a/node_modules/@kitware/vtk.js/Rendering/OpenGL/ImageResliceMapper.js
 +++ b/node_modules/@kitware/vtk.js/Rendering/OpenGL/ImageResliceMapper.js
-@@ -580,7 +580,7 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
+@@ -581,7 +581,7 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
  		let needRebuild = false;
  		if (!model.currentRenderPass && model.lastRenderPassShaderReplacement || model.currentRenderPass && model.currentRenderPass.getShaderReplacement() !== model.lastRenderPassShaderReplacement) needRebuild = true;
  		const numValidInputs = model.currentValidInputs?.length ?? 0;
@@ -11,7 +11,7 @@ index ae75632..80258f4 100644
  			model.lastHaveSeenDepthRequest = model.haveSeenDepthRequest;
  			model.lastNumberOfComponents = model.numberOfComponents;
  			model.lastMultiTexturePerVolumeEnabled = model.multiTexturePerVolumeEnabled;
-@@ -730,33 +730,25 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
+@@ -731,33 +731,25 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
  	}
  	function getSlabSampleLoopLines() {
  		return [
@@ -59,7 +59,7 @@ index ae75632..80258f4 100644
  			"  vec3 fragTCoordNeg = (WCTCMatrix0 * vec4(worldPosNeg, 1.0)).xyz;",
  			"  if (!any(greaterThan(fragTCoordNeg, vec3(1.0))) && !any(lessThan(fragTCoordNeg, vec3(0.0))))",
  			"  {",
-@@ -764,11 +756,11 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
+@@ -765,11 +757,11 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
  			"    tvalue = compositeValue(tvalue, newVal, trapezoid);",
  			"    numSlices += 1;",
  			"  }",
@@ -73,7 +73,7 @@ index ae75632..80258f4 100644
  			"  vec3 fragTCoordPos = (WCTCMatrix0 * vec4(worldPosPos, 1.0)).xyz;",
  			"  if (!any(greaterThan(fragTCoordPos, vec3(1.0))) && !any(lessThan(fragTCoordPos, vec3(0.0))))",
  			"  {",
-@@ -776,11 +768,15 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
+@@ -777,11 +769,15 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
  			"    tvalue = compositeValue(tvalue, newVal, trapezoid);",
  			"    numSlices += 1;",
  			"  }",
@@ -91,7 +91,7 @@ index ae75632..80258f4 100644
  			"}",
  			"// Finally, if slab type is *mean*, divide the sum by the numSlices",
  			"if (slabType == 2)",
-@@ -1163,7 +1159,7 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
+@@ -1164,7 +1160,7 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
  		let FSSource = shaders.Fragment;
  		const slabThickness = model.renderable.getSlabThickness();
  		let posVCVSDec = ["attribute vec4 vertexWC;", "varying vec4 vertexWCVSOutput;"];
@@ -101,10 +101,10 @@ index ae75632..80258f4 100644
  		VSSource = ShaderProgram_default.substitute(VSSource, "//VTK::PositionVC::Dec", posVCVSDec).result;
  		let posVCVSImpl = ["gl_Position = MCPCMatrix * vertexWC;", "vertexWCVSOutput = vertexWC;"];
 diff --git a/node_modules/@kitware/vtk.js/Rendering/OpenGL/Renderer.js b/node_modules/@kitware/vtk.js/Rendering/OpenGL/Renderer.js
-index ba92841..a59d269 100644
+index 1179a9f..8b986df 100644
 --- a/node_modules/@kitware/vtk.js/Rendering/OpenGL/Renderer.js
 +++ b/node_modules/@kitware/vtk.js/Rendering/OpenGL/Renderer.js
-@@ -87,7 +87,7 @@ function vtkOpenGLRenderer(publicAPI, model) {
+@@ -88,7 +88,7 @@ function vtkOpenGLRenderer(publicAPI, model) {
  	publicAPI.clear = () => {
  		let clearMask = 0;
  		const gl = model.context;
@@ -114,10 +114,10 @@ index ba92841..a59d269 100644
  			gl.clearColor(background[0], background[1], background[2], background[3]);
  			clearMask |= gl.COLOR_BUFFER_BIT;
 diff --git a/node_modules/@kitware/vtk.js/Rendering/OpenGL/Texture.js b/node_modules/@kitware/vtk.js/Rendering/OpenGL/Texture.js
-index 8c95eb1..aa9def9 100644
+index 3a75cba..25bf19f 100644
 --- a/node_modules/@kitware/vtk.js/Rendering/OpenGL/Texture.js
 +++ b/node_modules/@kitware/vtk.js/Rendering/OpenGL/Texture.js
-@@ -788,11 +788,16 @@ function vtkOpenGLTexture(publicAPI, model) {
+@@ -790,11 +790,16 @@ function vtkOpenGLTexture(publicAPI, model) {
  		model.height = height;
  		model.depth = depth;
  		model.numberOfDimensions = 3;
@@ -136,7 +136,7 @@ index 8c95eb1..aa9def9 100644
  		const dataArray = [dataToUse];
  		const pixData = publicAPI.updateArrayDataTypeForGL(dataTypeToUse, dataArray, true, rebuildEntireTexture ? [] : updatedExtents);
  		model.context.pixelStorei(model.context.UNPACK_ALIGNMENT, 1);
-@@ -832,7 +837,7 @@ function vtkOpenGLTexture(publicAPI, model) {
+@@ -834,7 +839,7 @@ function vtkOpenGLTexture(publicAPI, model) {
  		updatedExtents
  	});
  	publicAPI.create3DFilterableFromDataArray = ({ width = requiredParam("width"), height = requiredParam("height"), depth = requiredParam("depth"), dataArray = requiredParam("dataArray"), preferSizeOverAccuracy = false, updatedExtents = [] } = {}) => {
@@ -146,11 +146,11 @@ index 8c95eb1..aa9def9 100644
  		const scale = [];
  		for (let c = 0; c < numComps; ++c) {
 diff --git a/node_modules/@kitware/vtk.js/Rendering/OpenGL/VolumeMapper.js b/node_modules/@kitware/vtk.js/Rendering/OpenGL/VolumeMapper.js
-index fe516cf..4b3a60d 100644
+index d40e6a9..8696010 100644
 --- a/node_modules/@kitware/vtk.js/Rendering/OpenGL/VolumeMapper.js
 +++ b/node_modules/@kitware/vtk.js/Rendering/OpenGL/VolumeMapper.js
-@@ -23,6 +23,13 @@ import DeepEqual from "fast-deep-equal";
- import { mat3, mat4, vec3 } from "gl-matrix";
+@@ -24,6 +24,13 @@ import vtkVolumeFS_default from "./glsl/vtkVolumeFS.glsl.js";
+ import { registerOverride } from "./ViewNodeFactory.js";
  // Sources/Rendering/OpenGL/VolumeMapper/index.js
  var { vtkWarningMacro, vtkErrorMacro } = macros_exports;
 +// The texture format depends on the filter (16 bit normalized textures are not
@@ -163,7 +163,7 @@ index fe516cf..4b3a60d 100644
  var preAllocatedMatrices = {
  	idxToView: mat4.identity(/* @__PURE__ */ new Float64Array(16)),
  	vecISToVCMatrix: mat3.identity(/* @__PURE__ */ new Float64Array(9)),
-@@ -657,15 +664,7 @@ function vtkOpenGLVolumeMapper(publicAPI, model) {
+@@ -658,15 +665,7 @@ function vtkOpenGLVolumeMapper(publicAPI, model) {
  		publicAPI.updateBufferObjects(ren, actor);
  		const volumeProperties = actor.getProperties();
  		model.currentValidInputs.forEach(({ inputIndex }) => {
@@ -180,7 +180,7 @@ index fe516cf..4b3a60d 100644
  		});
  		if (model.zBufferTexture !== null) model.zBufferTexture.activate();
  	};
-@@ -876,12 +875,13 @@ function vtkOpenGLVolumeMapper(publicAPI, model) {
+@@ -877,12 +876,13 @@ function vtkOpenGLVolumeMapper(publicAPI, model) {
  			const reBuildTex = !tex?.oglObject?.getHandle() || tex?.hash !== scalarsHash;
  			const updatedExtents = volumeProperty.getUpdatedExtents();
  			const hasUpdatedExtents = !!updatedExtents.length;
@@ -195,7 +195,7 @@ index fe516cf..4b3a60d 100644
  				newScalarTexture.create3DFilterableFromDataArray({
  					width: dims[0],
  					height: dims[1],
-@@ -895,6 +895,7 @@ function vtkOpenGLVolumeMapper(publicAPI, model) {
+@@ -896,6 +896,7 @@ function vtkOpenGLVolumeMapper(publicAPI, model) {
  			if (hasUpdatedExtents) {
  				volumeProperty.setUpdatedExtents([]);
  				const dims = imageData.getDimensions();
@@ -203,7 +203,7 @@ index fe516cf..4b3a60d 100644
  				model.scalarTextures[component].create3DFilterableFromDataArray({
  					width: dims[0],
  					height: dims[1],
-@@ -903,6 +904,7 @@ function vtkOpenGLVolumeMapper(publicAPI, model) {
+@@ -904,6 +905,7 @@ function vtkOpenGLVolumeMapper(publicAPI, model) {
  					preferSizeOverAccuracy: volumeProperty.getPreferSizeOverAccuracy(),
  					updatedExtents
  				});
