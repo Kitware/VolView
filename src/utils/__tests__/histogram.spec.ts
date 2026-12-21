@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { histogram, histogramWindowRanges } from '@/src/utils/histogram';
+import {
+  histogram,
+  histogramWindowRanges,
+  strideSample,
+} from '@/src/utils/histogram';
 
 describe('scalar image histograms', () => {
   it('keeps inclusive integer source bins', () => {
@@ -38,5 +42,19 @@ describe('scalar image histograms', () => {
       Object.values(histogramWindowRanges(constantBins, [65535, 65535]))
     ).toEqual(new Array(4).fill([65535, 65535]));
     expect(() => histogram([1, -Infinity], [0, 1], 512)).toThrow(/finite/);
+  });
+
+  it('passes small data through and samples large data across its range', () => {
+    const small = Int16Array.from([3, 1, 2]);
+    expect(strideSample(small, [1, 3], 3)).toBe(small);
+
+    const large = Int16Array.from({ length: 512 * 512 }, (_, i) => i % 512);
+    const sample = strideSample(large, [-7, 900], 1024);
+    expect(sample).toBeInstanceOf(Int16Array);
+    expect(sample.length).toBeLessThanOrEqual(1026);
+    expect(Math.min(...sample)).toBe(-7);
+    expect(Math.max(...sample)).toBe(900);
+    // A stride of a whole row would repeat one column; the sample covers all.
+    expect(new Set(sample.slice(0, -2)).size).toBe(512);
   });
 });

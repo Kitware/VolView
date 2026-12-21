@@ -9,10 +9,10 @@ import {
   type EffectScope,
 } from 'vue';
 import * as Comlink from 'comlink';
-import vtkDataArray from '@kitware/vtk.js/Common/Core/DataArray';
 import vtkImageData from '@kitware/vtk.js/Common/DataModel/ImageData';
 import { useVtkComputed } from '@/src/core/vtk/useVtkComputed';
 import { WL_HIST_BINS } from '@/src/constants';
+import { getAllComponentRange } from '@/src/utils/vtk-helpers';
 import { histogramWindowRanges } from '@/src/utils/histogram';
 import { HistogramWorker } from '@/src/utils/histogram.worker';
 import { Maybe } from '@/src/types';
@@ -28,26 +28,7 @@ export type ImageStats = {
   autoRangeValues?: Record<string, [number, number]>;
 };
 
-function getRangesWithCache(scalars: vtkDataArray) {
-  const numberOfComponents = scalars.getNumberOfComponents();
-  return Array.from({ length: numberOfComponents }, (_, i) => {
-    const [min, max] = scalars.getRange(i);
-    return { min, max };
-  });
-}
-
-function getAllComponentRange(scalars: vtkDataArray) {
-  const ranges = getRangesWithCache(scalars);
-
-  const min = ranges
-    .map((range) => range.min)
-    .reduce((acc, val) => Math.min(acc, val), Infinity);
-  const max = ranges
-    .map((range) => range.max)
-    .reduce((acc, val) => Math.max(acc, val), -Infinity);
-
-  return { min, max };
-}
+const HISTOGRAM_CHUNK_LENGTH = 1 << 22;
 
 async function computeAutoRangeValues(imageData: vtkImageData) {
   const scalars = imageData.getPointData()?.getScalars();
@@ -62,12 +43,29 @@ async function computeAutoRangeValues(imageData: vtkImageData) {
     { type: 'module' }
   );
   const remote = Comlink.wrap<HistogramWorker>(worker);
-  const hist = await remote
-    .histogram(scalarData, [min, max], WL_HIST_BINS)
-    .finally(() => {
-      remote[Comlink.releaseProxy]();
-      worker.terminate();
-    });
+  const hist = new Array<number>(WL_HIST_BINS).fill(0);
+  try {
+    // One chunk in flight bounds the copy; a clone of the whole volume can
+    // exhaust memory.
+    for (
+      let start = 0;
+      start < scalarData.length;
+      start += HISTOGRAM_CHUNK_LENGTH
+    ) {
+      const chunk = scalarData.slice(start, start + HISTOGRAM_CHUNK_LENGTH);
+      const counts = await remote.histogram(
+        Comlink.transfer(chunk, [chunk.buffer]),
+        [min, max],
+        WL_HIST_BINS
+      );
+      counts.forEach((count, bin) => {
+        hist[bin] += count;
+      });
+    }
+  } finally {
+    remote[Comlink.releaseProxy]();
+    worker.terminate();
+  }
 
   return histogramWindowRanges(hist, [min, max]);
 }

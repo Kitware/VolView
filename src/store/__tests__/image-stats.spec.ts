@@ -129,6 +129,21 @@ describe('image statistics worker ownership', () => {
     expect(messageTitles()).toEqual([]);
   });
 
+  it('counts every voxel of an image larger than one transfer', async () => {
+    const length = 256 * 256 * 80;
+    await seatImage('large', {
+      dimensions: [256, 256, 80],
+      // A ramp across the whole volume, so every part moves the percentiles.
+      values: Int16Array.from({ length }, (_, index) =>
+        Math.floor((index * 512) / length)
+      ),
+    });
+    const worker = workers[workers.length - 1];
+    await worker.started.promise;
+    await finish(worker);
+    expectRanges('large');
+  });
+
   it('reclaims a rejected worker while other calculations and later loads succeed', async () => {
     const failed = await startImage('failed');
     const healthy = await startImage('healthy', -1000);
